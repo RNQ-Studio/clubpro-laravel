@@ -17,6 +17,9 @@ class FinanceRuntimeReadinessTest extends TestCase
         $this->assertSame('pgsql', DB::getDriverName());
         $this->getJson('/api/v1/finance/options')->assertOk()
             ->assertJsonPath('data.database_engine', 'pgsql')
+            ->assertJsonPath('data.central_topups_ready', true)
+            ->assertJsonPath('data.membership_leave_ready', true)
+            ->assertJsonPath('data.payout_ready', true)
             ->assertJsonPath('data.ready', true)
             ->assertJsonPath('data.billing_version', 2)
             ->assertJsonPath('data.period_transition_version', 2)
