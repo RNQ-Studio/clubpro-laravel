@@ -79,7 +79,7 @@ class AchievementApiTest extends TestCase
         $this->assertSame(2, AchievementEntry::query()->count());
         $this->assertSame(0, (int) AchievementEntry::query()->sum('points'));
         $this->postJson($this->base(), [...$this->eventData(), 'type' => 'training_purchase'])->assertUnprocessable();
-        $this->postJson($this->base(), [...$this->eventData(), 'occurred_at' => now()->addDay()->toDateString()])->assertUnprocessable();
+        $this->postJson($this->base(), [...$this->eventData(), 'occurred_at' => now('Asia/Jakarta')->addDay()->toDateString()])->assertUnprocessable();
         $fake = TrainingFinalEvent::query()->create(['community_id' => $this->community->id, 'member_identity_id' => MemberIdentity::forUser($this->sender)->id, 'type' => 'training_purchase_final', 'source_id' => (string) Str::uuid(), 'payload' => [], 'created_at' => now()]);
         app(AchievementService::class)->consumeTraining($fake);
         $this->assertSame(2, AchievementEntry::query()->count());

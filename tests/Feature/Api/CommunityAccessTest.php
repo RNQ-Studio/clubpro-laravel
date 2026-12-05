@@ -43,7 +43,8 @@ class CommunityAccessTest extends TestCase
             $this->getJson($prefix)->assertOk()
                 ->assertJsonPath('data.can_manage', $canContent)
                 ->assertJsonPath('data.can_manage_members', $canMembers)
-                ->assertJsonPath('data.can_configure_dues', $role === CommunityMemberRole::Creator);
+                ->assertJsonPath('data.can_configure_dues', $canMembers)
+                ->assertJsonPath('data.can_assign_admin', $role === CommunityMemberRole::Creator);
         }
     }
 
@@ -129,6 +130,9 @@ class CommunityAccessTest extends TestCase
         $identityId = $member->member_identity_id;
         Passport::actingAs($member->user);
         $this->postJson("/api/v1/communities/{$community->id}/leave")->assertOk();
+        $this->assertDatabaseHas('community_members', ['id' => $member->id, 'status' => 'active']);
+        $this->travel(72)->hours();
+        app(CommunityMemberService::class)->finalizeDepartures();
         $this->assertDatabaseHas('community_members', ['id' => $member->id, 'status' => 'archived']);
         $this->postJson("/api/v1/communities/{$community->id}/join")->assertOk()->assertJsonPath('data.id', $member->id)->assertJsonPath('data.status', 'active');
         $this->assertSame($identityId, $member->refresh()->member_identity_id);

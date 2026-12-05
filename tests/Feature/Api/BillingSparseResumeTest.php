@@ -211,7 +211,7 @@ class BillingSparseResumeTest extends TestCase
             'claimed_amount' => $amount, 'proof_asset_id' => $this->proof($owner)->id,
             'bank_reference' => 'SPARSE-FUND-'.Str::uuid(), 'idempotency_key' => (string) Str::uuid(),
         ]);
-        app(IncomingReceiptService::class)->verify($this->founder, $receipt, $amount, 'SPARSE-VERIFIED-'.Str::uuid(), (string) Str::uuid());
+        app(IncomingReceiptService::class)->verify($this->centralReviewer(), $receipt, $amount, 'SPARSE-VERIFIED-'.Str::uuid(), (string) Str::uuid());
     }
 
     private function base(): string

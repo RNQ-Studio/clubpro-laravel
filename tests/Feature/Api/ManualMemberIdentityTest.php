@@ -85,7 +85,7 @@ class ManualMemberIdentityTest extends TestCase
         $this->postJson($this->url('manual-members'), ['name' => 'Sudah Ada', 'account_email' => $existing->email, 'idempotency_key' => (string) Str::uuid()])->assertUnprocessable();
         $this->postJson($this->url('manual-members'), ['name' => 'Satu', 'external_reference' => 'LOCAL-1', 'idempotency_key' => (string) Str::uuid()])->assertOk();
         $this->postJson($this->url('manual-members'), ['name' => 'Dua', 'external_reference' => 'LOCAL-1', 'idempotency_key' => (string) Str::uuid()])->assertUnprocessable();
-        $this->postJson($this->url('manual-members'), ['name' => 'Tanggal Salah', 'birth_date' => now()->addDay()->toDateString(), 'idempotency_key' => (string) Str::uuid()])->assertUnprocessable();
+        $this->postJson($this->url('manual-members'), ['name' => 'Tanggal Salah', 'birth_date' => now('Asia/Jakarta')->addDay()->toDateString(), 'idempotency_key' => (string) Str::uuid()])->assertUnprocessable();
     }
 
     public function test_typing_guardian_email_does_not_grant_access_and_claim_requires_verified_owner(): void
