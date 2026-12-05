@@ -17,6 +17,7 @@ class StoreIncomingReceiptRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'bank_version' => ['sometimes', 'integer', 'min:0'],
             'claimed_amount' => ['required', 'integer', 'min:1', 'max:'.min(LedgerService::MAX_SAFE_INTEGER, (int) config('finance.max_transaction'))],
             'proof_asset_id' => ['required', 'uuid'],
             'bank_reference' => ['required', 'string', 'max:150'],

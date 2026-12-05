@@ -24,7 +24,7 @@ class IncomingReceiptResource extends JsonResource
         $viewer = $request->user();
 
         return [
-            'id' => $this->id, 'can_review' => $viewer !== null && app(IncomingReceiptService::class)->canReview($viewer, $this->community_id === null ? null : Community::query()->find($this->community_id), $this->purpose), 'purpose' => $this->purpose, 'status' => $this->status,
+            'id' => $this->id, 'can_review' => $viewer !== null && app(IncomingReceiptService::class)->canReview($viewer, $this->community_id === null ? null : Community::query()->find($this->community_id), $this->resource->reviewScope()), 'purpose' => $this->purpose, 'status' => $this->status,
             'community_id' => $this->community_id, 'claimed_amount' => $this->claimed_amount,
             'verified_amount' => $this->verified_amount, 'bank_reference' => $this->bank_reference,
             'verified_reference' => $this->verified_reference, 'note' => $this->note, 'review_note' => $this->review_note,

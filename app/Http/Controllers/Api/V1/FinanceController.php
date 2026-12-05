@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StoreIncomingReceiptRequest;
+use App\Http\Requests\Api\V1\TreasuryRequest;
 use App\Http\Requests\Api\V1\VerifyIncomingReceiptRequest;
 use App\Http\Resources\Api\V1\IncomingReceiptResource;
 use App\Models\Community;
@@ -14,6 +15,7 @@ use App\Models\MemberIdentity;
 use App\Models\User;
 use App\Services\IncomingReceiptService;
 use App\Services\LedgerService;
+use App\Services\TreasuryService;
 use App\Support\ApiResponse;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -24,14 +26,31 @@ use Illuminate\Validation\Rule;
 
 class FinanceController extends Controller
 {
-    public function __construct(private readonly LedgerService $ledger, private readonly IncomingReceiptService $receipts) {}
+    public function __construct(private readonly LedgerService $ledger, private readonly IncomingReceiptService $receipts, private readonly TreasuryService $treasury) {}
 
     public function options(): JsonResponse
     {
         $engine = DB::getDriverName();
         $transitionApplied = $engine === 'pgsql' && Schema::hasTable('migrations') && DB::table('migrations')->where('migration', '2026_11_26_040002_transition_legacy_billing_periods')->exists();
 
-        return ApiResponse::success(['database_engine' => $engine, 'ready' => $engine === 'pgsql' && Schema::hasColumns('ledger_accounts', ['balance', 'member_identity_id']) && Schema::hasColumns('incoming_receipts', ['collector_snapshot', 'target_member_id']) && Schema::hasColumns('billing_subjects', ['due_day']) && Schema::hasColumns('billing_notices', ['read_at']) && $transitionApplied, 'training_version' => 1, 'training_ready' => $engine === 'pgsql' && Schema::hasColumns('training_catalogs', ['packages', 'version']) && Schema::hasColumns('training_locations', ['manager_member_ids', 'splits', 'version']) && Schema::hasColumns('training_sessions', ['starts_at', 'ends_at']) && Schema::hasColumns('training_purchases', ['reservation_id', 'remaining_amount', 'snapshot', 'purchase_order']) && Schema::hasColumns('training_attendances', ['correction_journal_id', 'confirmation_key', 'corrected_by_name']) && Schema::hasTable('training_final_events') && DB::table('migrations')->where('migration', '2026_11_26_050001_create_training_module')->exists(), 'billing_version' => 2, 'period_transition_version' => $transitionApplied ? 2 : 0, 'ledger_version' => 1, 'currency' => 'IDR', 'integer_amounts' => true, 'max_transaction' => (int) config('finance.max_transaction'), 'idempotency' => 'actor_operation_payload', 'payment_gateway' => false, 'marketplace_version' => 1, 'marketplace_ready' => $engine === 'pgsql' && Schema::hasColumns('marketplace_products', ['seller_identity_id', 'photo_asset_id', 'stock', 'version']) && Schema::hasColumns('marketplace_orders', ['journal_id', 'snapshot', 'idempotency_key']) && DB::table('migrations')->where('migration', '2026_11_26_070001_create_marketplace')->exists(), 'payout_version' => 1, 'payout_mode' => 'manual', 'payout_ready' => $engine === 'pgsql' && Schema::hasColumns('payouts', ['bank_snapshot', 'verified_amount', 'version']) && Schema::hasColumns('payout_parts', ['custodian_key', 'allocations', 'reservation_id']) && Schema::hasColumns('payout_fragments', ['proof_digest', 'reference_digest', 'verified_at']) && Schema::hasTable('primary_bank_accounts') && Schema::hasTable('member_transfers') && Schema::hasTable('payout_events') && DB::table('migrations')->where('migration', '2026_11_26_060001_create_money_movements')->exists()]);
+        return ApiResponse::success(['central_bank_configured' => Schema::hasTable('central_bank_accounts') && $this->treasury->bank()['configured'], 'ceo_owner_configured' => User::query()->whereKey((int) config('finance.owner_user_id'))->where('is_active', true)->whereNotNull('email_verified_at')->exists(), 'database_engine' => $engine, 'ready' => $engine === 'pgsql' && Schema::hasColumns('ledger_accounts', ['balance', 'member_identity_id']) && Schema::hasColumns('incoming_receipts', ['collector_snapshot', 'target_member_id']) && Schema::hasColumns('billing_subjects', ['due_day']) && Schema::hasColumns('billing_notices', ['read_at']) && $transitionApplied, 'training_version' => 1, 'training_ready' => $engine === 'pgsql' && Schema::hasColumns('training_catalogs', ['packages', 'version']) && Schema::hasColumns('training_locations', ['manager_member_ids', 'splits', 'version']) && Schema::hasColumns('training_sessions', ['starts_at', 'ends_at']) && Schema::hasColumns('training_purchases', ['reservation_id', 'remaining_amount', 'snapshot', 'purchase_order']) && Schema::hasColumns('training_attendances', ['correction_journal_id', 'confirmation_key', 'corrected_by_name']) && Schema::hasTable('training_final_events') && DB::table('migrations')->where('migration', '2026_11_26_050001_create_training_module')->exists(), 'billing_version' => 2, 'period_transition_version' => $transitionApplied ? 2 : 0, 'ledger_version' => 1, 'currency' => 'IDR', 'integer_amounts' => true, 'max_transaction' => (int) config('finance.max_transaction'), 'idempotency' => 'actor_operation_payload', 'payment_gateway' => false, 'marketplace_version' => 1, 'marketplace_ready' => $engine === 'pgsql' && Schema::hasColumns('marketplace_products', ['seller_identity_id', 'photo_asset_id', 'stock', 'version']) && Schema::hasColumns('marketplace_orders', ['journal_id', 'snapshot', 'idempotency_key']) && DB::table('migrations')->where('migration', '2026_11_26_070001_create_marketplace')->exists(), 'payout_version' => 1, 'payout_mode' => 'manual', 'payout_ready' => $engine === 'pgsql' && Schema::hasColumns('payouts', ['bank_snapshot', 'verified_amount', 'version']) && Schema::hasColumns('payout_parts', ['custodian_key', 'allocations', 'reservation_id']) && Schema::hasColumns('payout_fragments', ['proof_digest', 'reference_digest', 'verified_at']) && Schema::hasTable('primary_bank_accounts') && Schema::hasTable('member_transfers') && Schema::hasTable('payout_events') && DB::table('migrations')->where('migration', '2026_11_26_060001_create_money_movements')->exists()]);
+    }
+
+    public function bank(Request $request): JsonResponse
+    {
+        return ApiResponse::success([...$this->treasury->bank(), 'can_edit' => $this->treasury->owner($this->user($request))]);
+    }
+
+    public function changeBank(TreasuryRequest $request): JsonResponse
+    {
+        return ApiResponse::success($this->treasury->changeBank($this->user($request), $request->validated()));
+    }
+
+    public function collect(TreasuryRequest $request, ?Community $community = null): JsonResponse
+    {
+        $journal = $this->treasury->collect($this->user($request), $community, $request->integer('amount'), (string) $request->string('idempotency_key'), (string) $request->string('pin'));
+
+        return ApiResponse::success(['journal_id' => $journal->id], 'Pendapatan telah dipindahkan ke dompet Anda.');
     }
 
     public function wallet(Request $request): JsonResponse
@@ -40,7 +59,10 @@ class FinanceController extends Controller
             $ids = $this->ownAccounts($request);
             $balance = (int) LedgerAccount::query()->whereKey($ids)->sum('balance');
 
-            return ApiResponse::success(['available' => $balance, 'reserved' => 0, 'held' => 0, 'total' => $balance, 'currency' => 'IDR']);
+            $community = $request->query('scope') === 'community' ? Community::query()->findOrFail($request->integer('community_id')) : null;
+            $canCollect = $this->treasury->canCollect($this->user($request), $community);
+
+            return ApiResponse::success(['can_collect' => $canCollect, ...($canCollect ? ['circulation' => $this->treasury->circulation($community)] : []), 'available' => $balance, 'reserved' => 0, 'held' => 0, 'total' => $balance, 'currency' => 'IDR']);
         }
 
         return ApiResponse::success($this->ledger->wallet($this->user($request)));
@@ -91,10 +113,10 @@ class FinanceController extends Controller
             ->where(function ($query) use ($manage, $user): void {
                 $query->where('user_id', $user->id);
                 if ($manage) {
-                    $query->orWhere('purpose', '<>', 'platform');
+                    $query->orWhere(fn ($q) => $q->where('purpose', '<>', 'platform')->where('custodian_key', 'not like', 'platform:%'));
                 }
                 if ($user->hasRole('super-admin')) {
-                    $query->orWhere('purpose', 'platform');
+                    $query->orWhere('purpose', 'platform')->orWhere('custodian_key', 'like', 'platform:%');
                 }
             })
             ->when($request->filled('status'), fn ($q) => $q->whereIn('status', $this->receiptStatuses((string) $request->query('status'))))
@@ -109,7 +131,14 @@ class FinanceController extends Controller
     public function ownReceipts(Request $request): JsonResponse
     {
         $request->validate(['status' => ['nullable', Rule::in(['pending', 'verified', 'rejected'])]]);
-        $query = IncomingReceipt::query()->where('user_id', $this->user($request)->id)->when($request->filled('status'), fn ($q) => $q->whereIn('status', $this->receiptStatuses((string) $request->query('status'))))->latest('created_at')->paginate(20);
+        $query = IncomingReceipt::query();
+        if ($request->boolean('manage')) {
+            abort_unless($this->user($request)->hasRole('super-admin') || $this->treasury->owner($this->user($request)), 403);
+            $query->where('custodian_key', 'like', 'platform:%');
+        } else {
+            $query->where('user_id', $this->user($request)->id);
+        }
+        $query = $query->when($request->filled('status'), fn ($q) => $q->whereIn('status', $this->receiptStatuses((string) $request->query('status'))))->latest('created_at')->paginate(20);
 
         return ApiResponse::success(['items' => IncomingReceiptResource::collection($query->items())->resolve($request), 'current_page' => $query->currentPage(), 'last_page' => $query->lastPage(), 'total' => $query->total()]);
     }
@@ -121,13 +150,29 @@ class FinanceController extends Controller
         return ApiResponse::success(new IncomingReceiptResource($incomingReceipt));
     }
 
-    public function store(StoreIncomingReceiptRequest $request, Community $community): JsonResponse
+    public function store(StoreIncomingReceiptRequest $request, ?Community $community = null): JsonResponse
     {
         $data = $request->validated();
         $data['claimed_amount'] = $request->integer('claimed_amount');
         $data['purpose'] = str_contains($request->path(), '/topups') ? 'topup' : $request->input('purpose', 'topup');
 
         return ApiResponse::success(new IncomingReceiptResource($this->receipts->submit($this->user($request), $community, $data)), 'Pengajuan menunggu verifikasi; saldo belum bertambah.', 201);
+    }
+
+    public function verifyCentral(VerifyIncomingReceiptRequest $request, IncomingReceipt $incomingReceipt): JsonResponse
+    {
+        abort_unless($incomingReceipt->reviewScope() === 'platform', 404);
+        $verified = $this->receipts->verify($this->user($request), $incomingReceipt, $request->integer('verified_amount'), (string) $request->string('bank_reference'), (string) $request->string('idempotency_key'), note: $request->input('note'));
+
+        return ApiResponse::success(new IncomingReceiptResource($verified));
+    }
+
+    public function rejectCentral(Request $request, IncomingReceipt $incomingReceipt): JsonResponse
+    {
+        abort_unless($incomingReceipt->reviewScope() === 'platform', 404);
+        $request->validate(['note' => ['required', 'string', 'max:500']]);
+
+        return ApiResponse::success(new IncomingReceiptResource($this->receipts->reject($this->user($request), $incomingReceipt, (string) $request->string('note'))));
     }
 
     public function verify(VerifyIncomingReceiptRequest $request, Community $community, IncomingReceipt $incomingReceipt): JsonResponse
@@ -149,7 +194,7 @@ class FinanceController extends Controller
     {
         abort_unless($receipt->community_id === $community->id, 404);
         $user = $this->user($request);
-        abort_unless($receipt->user_id === $user->id || $this->receipts->canReview($user, $community, $receipt->purpose), 403);
+        abort_unless($receipt->user_id === $user->id || $this->receipts->canReview($user, $community, $receipt->reviewScope()), 403);
     }
 
     /** @return list<int> */
@@ -164,7 +209,7 @@ class FinanceController extends Controller
             return [$this->ledger->communityAccount($community)->id];
         }
         if ($scope === 'platform') {
-            abort_unless($this->user($request)->hasRole('super-admin'), 403);
+            abort_unless($this->treasury->owner($this->user($request)), 403);
 
             return [$this->ledger->platformAccount()->id];
         }
@@ -181,6 +226,9 @@ class FinanceController extends Controller
             ->where('journal_id', $journal->id)->whereIn('account_id', $ownIds)->get(['account_id', 'amount', 'bucket']);
         // Do not expose the other payer's bank reference, proof, IDs, or allocations.
         $metadata = array_intersect_key($journal->metadata, array_flip(['purpose', 'reason', 'reservation_id']));
+        if ($journal->operation === 'member_transfer' && filled($journal->metadata['note'] ?? null)) {
+            $metadata['note'] = $journal->metadata['note'];
+        }
         $data = ['id' => $journal->id, 'operation' => $journal->operation, 'amount' => (int) $entries->sum('amount'), 'community_id' => $journal->community_id,
             'reference' => $journal->reference, 'actor' => $actor === null ? null : ['id' => $actor->id, 'name' => $actor->name], 'created_at' => $journal->created_at->toIso8601String(), 'metadata' => $metadata];
         if ($detail) {

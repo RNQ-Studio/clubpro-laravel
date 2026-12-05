@@ -45,7 +45,9 @@ class FinanceConcurrencyTest extends TestCase
         CommunityMember::factory()->create(['community_id' => $community->id, 'user_id' => $payer->id]);
         $proof = Asset::factory()->create(['user_id' => $payer->id, 'storage_type' => StorageType::Private]);
         Storage::disk('local')->put($proof->path, 'concurrency-fixture:'.Str::uuid());
+        $this->nextReceiptUsesHistoricalBank($community);
         $receipt = app(IncomingReceiptService::class)->submit($payer, $community, ['claimed_amount' => 100000, 'proof_asset_id' => $proof->id, 'bank_reference' => 'CLAIM-RACE', 'idempotency_key' => (string) Str::uuid()]);
+
         DB::beginTransaction();
         DB::table('incoming_receipts')->where('id', $receipt->id)->lockForUpdate()->first();
         $approvals = $this->race(['operation' => 'approve', 'actor_id' => $founder->id, 'receipt_id' => $receipt->id]);

@@ -68,12 +68,14 @@ class IncomingReceiptService
                 abort_if(IncomingReceipt::query()->where('proof_digest', $digest)->orWhere('proof_asset_id', $proof->id)->exists(), 409, 'Bukti ini sudah terdaftar. Lihat pengajuan sebelumnya.');
                 // Also detect pre-cutover rows created during an older client transaction.
                 abort_if(DuesPayment::query()->where('proof_asset_id', $proof->id)->exists(), 409, 'Bukti sudah dipakai untuk iuran.');
+                $snapshot = $this->collectorSnapshot($community, $purpose, isset($data['bank_version']) ? (int) $data['bank_version'] : null);
+                abort_if($purpose === 'topup' && ! $snapshot['configured'], 422, 'Pemilik CEO belum mengatur rekening pusat untuk top up.');
                 $receipt = IncomingReceipt::query()->create([
                     'user_id' => $beneficiaryId, 'submitted_by' => $payer->id, 'member_identity_id' => $targetIdentity ?? MemberIdentity::forUser($beneficiary)->id,
                     'community_id' => $community?->id, 'purpose' => $purpose, 'status' => 'pending',
                     'idempotency_key' => $key, 'payload_hash' => $hash,
                     'claimed_amount' => $data['claimed_amount'], 'proof_asset_id' => $proof->id, 'proof_digest' => $digest,
-                    'custodian_key' => $this->custodianKey($community, $purpose), 'collector_snapshot' => $this->collectorSnapshot($community, $purpose),
+                    'custodian_key' => $this->custodianKey($community, $purpose, $snapshot), 'collector_snapshot' => $snapshot,
                     'bank_reference' => $reference, 'invoice_ids' => array_values($data['invoice_ids'] ?? []), 'credit_excess' => (bool) ($data['credit_excess'] ?? false), 'target_member_id' => $data['target_member_id'] ?? null, 'note' => $data['note'] ?? null,
                 ]);
                 $this->audit($payer, $receipt, 'receipt_submitted');
@@ -96,7 +98,7 @@ class IncomingReceiptService
                 $community = $snapshot->community_id === null ? null : Community::query()->lockForUpdate()->findOrFail($snapshot->community_id);
                 $receipt = IncomingReceipt::query()->lockForUpdate()->findOrFail($receipt->id);
                 abort_if($receipt->community_id !== $snapshot->community_id, 409, 'Konteks penerimaan berubah. Muat ulang.');
-                $this->assertReviewer($actor, $community, $receipt->purpose);
+                $this->assertReviewer($actor, $community, $receipt->reviewScope());
                 if ($receipt->status === 'verified') {
                     abort_unless($receipt->verified_amount === $verifiedAmount && $receipt->verified_reference === $reference && $receipt->review_note === $note, 409, 'Pembayaran sudah diverifikasi dengan data berbeda.');
 
@@ -135,7 +137,7 @@ class IncomingReceiptService
             $community = $snapshot->community_id === null ? null : Community::query()->lockForUpdate()->findOrFail($snapshot->community_id);
             $receipt = IncomingReceipt::query()->lockForUpdate()->findOrFail($receipt->id);
             abort_if($receipt->community_id !== $snapshot->community_id, 409, 'Konteks penerimaan berubah. Muat ulang.');
-            $this->assertReviewer($actor, $community, $receipt->purpose);
+            $this->assertReviewer($actor, $community, $receipt->reviewScope());
             if ($receipt->status === 'rejected') {
                 abort_unless($receipt->review_note === $note, 409, 'Penolakan sudah dicatat dengan alasan berbeda.');
 
@@ -152,7 +154,7 @@ class IncomingReceiptService
     public function assertReviewer(User $actor, ?Community $community, string $purpose): void
     {
         if ($purpose === 'platform') {
-            abort_unless($actor->hasRole('super-admin'), 403, 'Hanya pengelola platform yang dapat memverifikasi langganan.');
+            abort_unless(($actor->hasRole('super-admin') || app(TreasuryService::class)->owner($actor)), 403, 'Hanya pengelola platform yang dapat memverifikasi langganan.');
 
             return;
         }
@@ -162,7 +164,7 @@ class IncomingReceiptService
     public function canReview(User $actor, ?Community $community, string $purpose = 'topup'): bool
     {
         if ($purpose === 'platform') {
-            return $actor->hasRole('super-admin');
+            return $actor->hasRole('super-admin') || app(TreasuryService::class)->owner($actor);
         }
 
         return $community !== null && ($actor->hasRole('super-admin') || CommunityMember::query()->where('community_id', $community->id)->where('user_id', $actor->id)->where('status', 'active')->whereIn('role', ['creator', 'admin'])->exists());
@@ -212,7 +214,7 @@ class IncomingReceiptService
             'community_id' => $payment->community_id, 'purpose' => 'legacy_dues', 'status' => $status,
             'idempotency_key' => 'legacy-dues:'.$payment->id, 'payload_hash' => hash('sha256', 'legacy-dues:'.$payment->id),
             'claimed_amount' => $payment->total_amount, 'verified_amount' => $status === 'legacy_verified' ? $payment->total_amount : null,
-            'proof_asset_id' => $proof->id, 'proof_digest' => $digest, 'custodian_key' => $historical ? 'community:'.$payment->community_id.':legacy-unknown' : $this->custodianKey($payment->community), 'collector_snapshot' => $historical ? ['configured' => false, 'legacy_unknown' => true, 'bank_name' => null, 'account_number' => null, 'account_name' => null] : $this->collectorSnapshot($payment->community),
+            'proof_asset_id' => $proof->id, 'proof_digest' => $digest, 'custodian_key' => $historical ? 'community:'.$payment->community_id.':legacy-unknown' : $this->custodianKey($payment->community, 'member'), 'collector_snapshot' => $historical ? ['configured' => false, 'legacy_unknown' => true, 'bank_name' => null, 'account_number' => null, 'account_name' => null] : $this->collectorSnapshot($payment->community, 'member'),
             'bank_reference' => 'LEGACY-DUES-'.$payment->id, 'verified_reference' => $status === 'legacy_verified' ? 'LEGACY-DUES-'.$payment->id : null,
             'invoice_ids' => [], 'note' => 'Histori iuran sebelum ledger; tidak membentuk saldo baru.', 'reviewed_by' => $payment->reviewed_by,
             'reviewed_at' => $payment->reviewed_at, 'legacy_dues_payment_id' => $payment->id,
@@ -220,19 +222,23 @@ class IncomingReceiptService
     }
 
     /** Immutable receiving-account snapshot; private to the payer and authorized reviewer. @return array<string,mixed> */
-    public function collectorSnapshot(?Community $community, string $purpose = 'topup'): array
+    public function collectorSnapshot(?Community $community, string $purpose = 'topup', ?int $version = null): array
     {
-        $bank = $purpose === 'platform' ? config('finance.platform_bank_name') : $community?->dues_bank_name;
-        $number = $purpose === 'platform' ? config('finance.platform_account_number') : $community?->dues_account_number;
-        $name = $purpose === 'platform' ? config('finance.platform_account_name') : $community?->dues_account_name;
+        if (in_array($purpose, ['platform', 'topup'], true)) {
+            return app(TreasuryService::class)->bank($version);
+        }
+        $bank = $community?->dues_bank_name;
+        $number = $community?->dues_account_number;
+        $name = $community?->dues_account_name;
 
         return ['configured' => filled($bank) && filled($number) && filled($name), 'bank_name' => $bank, 'account_number' => $number, 'account_name' => $name];
     }
 
-    public function custodianKey(?Community $community, string $purpose = 'topup'): string
+    /** @param array<string,mixed>|null $snapshot */
+    public function custodianKey(?Community $community, string $purpose = 'topup', ?array $snapshot = null): string
     {
-        $snapshot = $this->collectorSnapshot($community, $purpose);
-        $prefix = $purpose === 'platform' ? 'platform' : 'community:'.$community?->id;
+        $snapshot ??= $this->collectorSnapshot($community, $purpose);
+        $prefix = in_array($purpose, ['platform', 'topup'], true) ? 'platform' : 'community:'.$community?->id;
         if (! $snapshot['configured']) {
             return $prefix.':unconfigured';
         }
@@ -245,6 +251,9 @@ class IncomingReceiptService
     /** @param array<string,mixed> $data */
     private function authorizeSubmission(User $payer, ?Community $community, string $purpose, int $beneficiaryId, array $data): ?int
     {
+        if ($community === null && $purpose === 'topup' && $beneficiaryId === $payer->id) {
+            return null;
+        }
         if ($beneficiaryId !== $payer->id) {
             abort_unless($community !== null && $purpose === 'topup', 403);
             $this->assertReviewer($payer, $community, 'topup');

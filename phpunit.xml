@@ -20,6 +20,9 @@
     <php>
         <ini name="memory_limit" value="512M"/>
         <env name="APP_ENV" value="testing"/>
+        <env name="PLATFORM_BANK_NAME" value="Bank Pusat Uji"/>
+        <env name="PLATFORM_ACCOUNT_NUMBER" value="000008888"/>
+        <env name="PLATFORM_ACCOUNT_NAME" value="Pusat Uji"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="ASSET_DISK" value="gcs"/>
         <env name="BCRYPT_ROUNDS" value="4"/>

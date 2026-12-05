@@ -42,6 +42,11 @@ class IncomingReceipt extends Model
 
     protected $fillable = ['id', 'user_id', 'submitted_by', 'member_identity_id', 'community_id', 'purpose', 'status', 'idempotency_key', 'payload_hash', 'claimed_amount', 'verified_amount', 'proof_asset_id', 'proof_digest', 'custodian_key', 'collector_snapshot', 'bank_reference', 'verified_reference', 'invoice_ids', 'credit_excess', 'target_member_id', 'note', 'review_note', 'reviewed_by', 'reviewed_at', 'journal_id', 'legacy_dues_payment_id'];
 
+    public function reviewScope(): string
+    {
+        return str_starts_with($this->custodian_key, 'platform:') ? 'platform' : $this->purpose;
+    }
+
     protected function casts(): array
     {
         return ['claimed_amount' => 'integer', 'verified_amount' => 'integer', 'invoice_ids' => 'array', 'collector_snapshot' => 'array', 'credit_excess' => 'boolean', 'reviewed_at' => 'datetime'];

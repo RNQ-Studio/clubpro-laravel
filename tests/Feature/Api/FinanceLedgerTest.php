@@ -21,6 +21,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -33,6 +34,8 @@ class FinanceLedgerTest extends TestCase
     use RefreshDatabase;
 
     private User $founder;
+
+    private User $central;
 
     private User $member;
 
@@ -56,6 +59,7 @@ class FinanceLedgerTest extends TestCase
         ]);
         $this->member = User::factory()->create();
         CommunityMember::factory()->create(['community_id' => $this->community->id, 'user_id' => $this->member->id]);
+        $this->central = $this->centralReviewer();
         $this->ledger = app(LedgerService::class);
         $this->receipts = app(IncomingReceiptService::class);
     }
@@ -68,16 +72,18 @@ class FinanceLedgerTest extends TestCase
         $this->getJson('/api/v1/wallet')->assertOk()->assertJsonPath('data.available', 0);
         $this->postJson($this->url(), $body)->assertCreated()->assertJsonPath('data.id', $id);
         $this->postJson($this->url(), [...$body, 'claimed_amount' => 100001])->assertConflict();
-        $this->getJson($this->url())->assertOk()->assertJsonPath('data.instructions.account_name', 'Komunitas Fixture')->assertJsonPath('data.can_manage', false);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.instructions.account_name', 'Pusat Uji')->assertJsonPath('data.can_manage', false);
         Passport::actingAs($this->founder);
         $verify = ['verified_amount' => 90000, 'bank_reference' => 'actual-bank-1', 'idempotency_key' => (string) Str::uuid()];
+        $this->postJson($this->url().'/'.$id.'/verify', $verify)->assertForbidden();
+        Passport::actingAs($this->central);
         $response = $this->postJson($this->url().'/'.$id.'/verify', $verify)->assertOk()->assertJsonPath('data.verified_amount', 90000);
         $this->assertNotNull($response->json('data.proof_url'));
         $this->postJson($this->url().'/'.$id.'/verify', $verify)->assertOk();
         $this->postJson($this->url().'/'.$id.'/verify', [...$verify, 'verified_amount' => 91000])->assertConflict();
         $this->assertSame(90000, $this->ledger->wallet($this->member)['available']);
         $this->assertSame(1, LedgerJournal::query()->count());
-        $this->assertSame($this->founder->id, IncomingReceipt::query()->findOrFail($id)->reviewed_by);
+        $this->assertSame($this->central->id, IncomingReceipt::query()->findOrFail($id)->reviewed_by);
         $this->assertTrue($this->ledger->reconcile()['balanced']);
         $proof = Asset::query()->findOrFail($body['proof_asset_id']);
         $this->assertTrue($proof->is_protected);
@@ -107,7 +113,7 @@ class FinanceLedgerTest extends TestCase
     {
         $proof = $this->proof($this->member, 'same-bank-proof-bytes');
         $receipt = $this->receipts->submit($this->member, $this->community, $this->body(50000, $proof));
-        $this->receipts->verify($this->founder, $receipt, 50000, 'received1', (string) Str::uuid());
+        $this->receipts->verify($this->central, $receipt, 50000, 'received1', (string) Str::uuid());
         $secondProof = $this->proof($this->founder, 'same-bank-proof-bytes');
         Passport::actingAs($this->founder);
         $this->postJson($this->url(), $this->body(50000, $secondProof))->assertConflict();
@@ -118,9 +124,9 @@ class FinanceLedgerTest extends TestCase
     public function test_bank_reference_unique_per_custodian_and_reject_does_not_mutate_money(): void
     {
         $first = $this->submit(50000);
-        $this->receipts->verify($this->founder, $first, 50000, 'bank transaction 7', (string) Str::uuid());
+        $this->receipts->verify($this->central, $first, 50000, 'bank transaction 7', (string) Str::uuid());
         $second = $this->submit(80000);
-        Passport::actingAs($this->founder);
+        Passport::actingAs($this->central);
         $this->postJson($this->url().'/'.$second->id.'/verify', ['verified_amount' => 80000, 'bank_reference' => ' BANK   TRANSACTION 7 ', 'idempotency_key' => (string) Str::uuid()])->assertConflict();
         $this->postJson($this->url().'/'.$second->id.'/reject', ['note' => 'Transfer tidak cocok'])->assertOk()->assertJsonPath('data.status', 'rejected');
         $this->postJson($this->url().'/'.$second->id.'/reject', ['note' => 'Transfer tidak cocok'])->assertOk();
@@ -133,6 +139,7 @@ class FinanceLedgerTest extends TestCase
         Passport::actingAs($this->founder);
         $body = [...$this->body(100000, $this->proof($this->founder)), 'beneficiary_user_id' => $this->member->id];
         $id = $this->postJson($this->url(), $body)->assertCreated()->assertJsonPath('data.user.id', $this->member->id)->json('data.id');
+        Passport::actingAs($this->central);
         $this->postJson($this->url().'/'.$id.'/verify', ['verified_amount' => 100000, 'bank_reference' => 'ADMIN-CASH-1', 'idempotency_key' => (string) Str::uuid()])->assertOk();
         Passport::actingAs($this->member);
         $history = $this->getJson('/api/v1/wallet/transactions?direction=in')->assertOk()->assertJsonPath('data.total', 1)->assertJsonPath('data.items.0.amount', 100000);
@@ -148,7 +155,7 @@ class FinanceLedgerTest extends TestCase
     public function test_global_identity_wallet_lots_and_atomic_internal_transfer(): void
     {
         $receipt = $this->submit(100000);
-        $this->receipts->verify($this->founder, $receipt, 100000, 'TRANSFER-FUND', (string) Str::uuid());
+        $this->receipts->verify($this->central, $receipt, 100000, 'TRANSFER-FUND', (string) Str::uuid());
         $receiver = User::factory()->create();
         $from = $this->ledger->walletAccount(MemberIdentity::forUser($this->member));
         $to = $this->ledger->walletAccount(MemberIdentity::forUser($receiver));
@@ -167,7 +174,7 @@ class FinanceLedgerTest extends TestCase
     public function test_insufficient_debit_rolls_back_recipient_and_idempotency_payload_is_bound(): void
     {
         $receipt = $this->submit(40000);
-        $this->receipts->verify($this->founder, $receipt, 40000, 'FAIL-FUND', (string) Str::uuid());
+        $this->receipts->verify($this->central, $receipt, 40000, 'FAIL-FUND', (string) Str::uuid());
         $from = $this->ledger->walletAccount(MemberIdentity::forUser($this->member));
         $to = $this->ledger->communityAccount($this->community);
         $key = (string) Str::uuid();
@@ -192,7 +199,7 @@ class FinanceLedgerTest extends TestCase
     public function test_available_reserve_hold_separate_and_release_finalization_are_once(): void
     {
         $receipt = $this->submit(100000);
-        $this->receipts->verify($this->founder, $receipt, 100000, 'HOLD-FUND', (string) Str::uuid());
+        $this->receipts->verify($this->central, $receipt, 100000, 'HOLD-FUND', (string) Str::uuid());
         $identity = MemberIdentity::forUser($this->member);
         $reservation = $this->ledger->reserve($this->member, $identity, 70000, 'reserved', 'package-fixture', (string) Str::uuid(), $this->community);
         $expected = ['identity_id' => $identity->id, 'currency' => 'IDR', 'available' => 30000, 'reserved' => 70000, 'held' => 0, 'total' => 100000];
@@ -217,7 +224,7 @@ class FinanceLedgerTest extends TestCase
     public function test_failed_callback_does_not_leave_any_postings_or_partial_credits(): void
     {
         $receipt = $this->submit(50000);
-        $this->receipts->verify($this->founder, $receipt, 50000, 'ROLLBACK-FUND', (string) Str::uuid());
+        $this->receipts->verify($this->central, $receipt, 50000, 'ROLLBACK-FUND', (string) Str::uuid());
         $from = $this->ledger->walletAccount(MemberIdentity::forUser($this->member));
         $to = $this->ledger->communityAccount($this->community);
         try {
@@ -277,6 +284,7 @@ class FinanceLedgerTest extends TestCase
         $this->postJson($this->url().'/'.$platformId.'/verify', $platformVerification)->assertForbidden();
         $platformAdmin = User::factory()->create();
         $platformAdmin->assignRole('super-admin');
+        config(['finance.owner_user_id' => $platformAdmin->id]);
         Passport::actingAs($platformAdmin);
         $this->postJson($this->url().'/'.$platformId.'/verify', $platformVerification)->assertOk();
         $this->getJson('/api/v1/wallet?scope=platform')->assertOk()->assertJsonPath('data.available', 100000);
@@ -289,11 +297,15 @@ class FinanceLedgerTest extends TestCase
 
     public function test_cross_custodian_manual_payout_and_settlement_have_four_balanced_postings_and_no_extra_liability(): void
     {
+        $this->nextReceiptUsesHistoricalBank($this->community);
         $sourceReceipt = $this->submit(100000);
+
         $this->receipts->verify($this->founder, $sourceReceipt, 100000, 'CUSTODY-A-FUND', (string) Str::uuid());
         $handlerFounder = User::factory()->create();
         $handler = Community::factory()->approved()->for($handlerFounder, 'owner')->create();
+        $this->nextReceiptUsesHistoricalBank($handler);
         $handlerReceipt = $this->receipts->submit($handlerFounder, $handler, $this->body(100000, $this->proof($handlerFounder)));
+
         $this->receipts->verify($handlerFounder, $handlerReceipt, 100000, 'CUSTODY-B-FUND', (string) Str::uuid());
         $seller = User::factory()->create();
         $sellerIdentity = MemberIdentity::forUser($seller);
@@ -305,25 +317,25 @@ class FinanceLedgerTest extends TestCase
         $proof = $this->proof($handlerFounder);
         $key = (string) Str::uuid();
         $cash = app(CustodyService::class);
-        $journal = $cash->payHeld($handlerFounder, $hold, $this->receipts->custodianKey($handler), $proof, 60000, 'MANUAL-CASH-1', $key);
-        $this->assertSame($journal->id, $cash->payHeld($handlerFounder, $hold, $this->receipts->custodianKey($handler), $proof, 60000, 'MANUAL-CASH-1', $key)->id);
+        $journal = $cash->payHeld($handlerFounder, $hold, $this->receipts->custodianKey($handler, 'member'), $proof, 60000, 'MANUAL-CASH-1', $key);
+        $this->assertSame($journal->id, $cash->payHeld($handlerFounder, $hold, $this->receipts->custodianKey($handler, 'member'), $proof, 60000, 'MANUAL-CASH-1', $key)->id);
         $this->assertSame(4, DB::table('ledger_entries')->where('journal_id', $journal->id)->count());
         $this->assertSame(40000, $this->ledger->wallet($this->member)['available']);
         $this->assertSame(0, $this->ledger->wallet($seller)['held']);
-        $this->assertSame(-40000, $this->ledger->cashAccount($this->receipts->custodianKey($handler))->balance);
+        $this->assertSame(-40000, $this->ledger->cashAccount($this->receipts->custodianKey($handler, 'member'))->balance);
         $clearing = LedgerClearing::query()->sole();
         $this->assertSame(60000, $clearing->amount);
         $this->assertTrue($this->ledger->reconcile()['balanced'], json_encode($this->ledger->reconcile()));
         $settlementProof = $this->proof($this->founder);
         $settled = $cash->settle($this->founder, $clearing, $settlementProof, 'MANUAL-SETTLE-1', (string) Str::uuid());
         $this->assertSame(4, DB::table('ledger_entries')->where('journal_id', $settled->id)->count());
-        $this->assertSame(-40000, $this->ledger->cashAccount($this->receipts->custodianKey($this->community))->balance);
-        $this->assertSame(-100000, $this->ledger->cashAccount($this->receipts->custodianKey($handler))->balance);
+        $this->assertSame(-40000, $this->ledger->cashAccount($this->receipts->custodianKey($this->community, 'member'))->balance);
+        $this->assertSame(-100000, $this->ledger->cashAccount($this->receipts->custodianKey($handler, 'member'))->balance);
         $this->assertSame('settled', $clearing->fresh()->status);
         $newHold = $this->ledger->reserve($this->member, MemberIdentity::forUser($this->member), 40000, 'held', 'duplicate-proof-cash', (string) Str::uuid());
         $journalCount = LedgerJournal::query()->count();
         try {
-            $cash->payHeld($handlerFounder, $newHold, $this->receipts->custodianKey($handler), $proof, 40000, 'DUPLICATE-OUTGOING', (string) Str::uuid());
+            $cash->payHeld($handlerFounder, $newHold, $this->receipts->custodianKey($handler, 'member'), $proof, 40000, 'DUPLICATE-OUTGOING', (string) Str::uuid());
             $this->fail('Outgoing proof reuse must fail');
         } catch (HttpException $exception) {
             $this->assertSame(409, $exception->getStatusCode());
@@ -335,12 +347,16 @@ class FinanceLedgerTest extends TestCase
 
     public function test_two_custodian_lots_follow_global_wallet_and_insufficient_cash_keeps_hold_untouched(): void
     {
+        $this->nextReceiptUsesHistoricalBank($this->community);
         $first = $this->submit(50000);
+
         $this->receipts->verify($this->founder, $first, 50000, 'TWO-A', (string) Str::uuid());
         $otherFounder = User::factory()->create();
         $other = Community::factory()->approved()->for($otherFounder, 'owner')->create();
         CommunityMember::factory()->create(['community_id' => $other->id, 'user_id' => $this->member->id]);
+        $this->nextReceiptUsesHistoricalBank($other);
         $second = $this->receipts->submit($this->member, $other, $this->body(50000));
+
         $this->receipts->verify($otherFounder, $second, 50000, 'TWO-B', (string) Str::uuid());
         $receiver = User::factory()->create();
         $to = $this->ledger->walletAccount(MemberIdentity::forUser($receiver));
@@ -384,7 +400,7 @@ class FinanceLedgerTest extends TestCase
     public function test_identity_claim_merges_available_lots_and_rejects_orphaning_active_reservations(): void
     {
         $receipt = $this->submit(100000);
-        $this->receipts->verify($this->founder, $receipt, 100000, 'MERGE-FUND', (string) Str::uuid());
+        $this->receipts->verify($this->central, $receipt, 100000, 'MERGE-FUND', (string) Str::uuid());
         $source = MemberIdentity::forUser($this->member);
         $target = MemberIdentity::forUser(User::factory()->create());
         $hold = $this->ledger->reserve($this->member, $source, 20000, 'held', 'merge-hold-fixture', (string) Str::uuid());
@@ -405,11 +421,13 @@ class FinanceLedgerTest extends TestCase
 
     public function test_receiving_account_changes_create_distinct_custody_buckets_and_preserve_snapshot(): void
     {
+        config(['finance.platform_account_number' => '00000001']);
         $first = $this->submit(50000);
-        $this->receipts->verify($this->founder, $first, 50000, 'SAME-REFERENCE-DIFFERENT-ACCOUNT', (string) Str::uuid());
+        $this->receipts->verify($this->central, $first, 50000, 'SAME-REFERENCE-DIFFERENT-ACCOUNT', (string) Str::uuid());
         $this->community->forceFill(['dues_account_number' => '00000002', 'dues_account_name' => 'Rekening Baru Fixture'])->save();
+        config(['finance.platform_account_number' => '00000002']);
         $second = $this->submit(30000);
-        $this->receipts->verify($this->founder, $second, 30000, 'SAME-REFERENCE-DIFFERENT-ACCOUNT', (string) Str::uuid());
+        $this->receipts->verify($this->central, $second, 30000, 'SAME-REFERENCE-DIFFERENT-ACCOUNT', (string) Str::uuid());
         $this->assertNotSame($first->custodian_key, $second->custodian_key);
         $this->assertSame('00000001', $first->fresh()->collector_snapshot['account_number']);
         $this->assertSame('00000002', $second->fresh()->collector_snapshot['account_number']);
@@ -422,7 +440,7 @@ class FinanceLedgerTest extends TestCase
     public function test_technical_transfer_correction_is_compensating_audited_lot_safe_and_once_without_refund_endpoint(): void
     {
         $receipt = $this->submit(100000);
-        $this->receipts->verify($this->founder, $receipt, 100000, 'CORRECTION-FUND', (string) Str::uuid());
+        $this->receipts->verify($this->central, $receipt, 100000, 'CORRECTION-FUND', (string) Str::uuid());
         $receiver = MemberIdentity::forUser(User::factory()->create());
         $source = $this->ledger->walletAccount(MemberIdentity::forUser($this->member));
         $target = $this->ledger->walletAccount($receiver);
@@ -474,11 +492,11 @@ class FinanceLedgerTest extends TestCase
         config(['finance.max_transaction' => LedgerService::MAX_SAFE_INTEGER]);
         $amount = LedgerService::MAX_SAFE_INTEGER - 100;
         $receipt = $this->submit($amount);
-        $this->receipts->verify($this->founder, $receipt, $amount, 'SAFE-AGGREGATE-BASE', (string) Str::uuid());
+        $this->receipts->verify($this->central, $receipt, $amount, 'SAFE-AGGREGATE-BASE', (string) Str::uuid());
         $this->ledger->reserve($this->member, MemberIdentity::forUser($this->member), 200, 'reserved', 'exact-wallet-ceiling', (string) Str::uuid());
         $next = $this->submit(200);
         try {
-            $this->receipts->verify($this->founder, $next, 200, 'SAFE-AGGREGATE-OVER', (string) Str::uuid());
+            $this->receipts->verify($this->central, $next, 200, 'SAFE-AGGREGATE-OVER', (string) Str::uuid());
             $this->fail('Aggregate wallet must stay within the exact web integer range');
         } catch (HttpException $exception) {
             $this->assertSame(422, $exception->getStatusCode());
@@ -489,6 +507,62 @@ class FinanceLedgerTest extends TestCase
         $this->assertSame(LedgerService::MAX_SAFE_INTEGER - 100, $wallet['total']);
         $this->assertSame('pending', $next->fresh()->status);
         $this->assertSame(2, LedgerJournal::query()->count());
+        $this->assertTrue($this->ledger->reconcile()['balanced']);
+    }
+
+    public function test_only_ceo_rotates_global_topup_bank_and_old_receipts_keep_the_displayed_destination(): void
+    {
+        $pin = '491728';
+        config(['finance.owner_user_id' => $this->central->id]);
+        $this->central->forceFill(['pin_hash' => Hash::make($pin)])->save();
+        $url = '/api/v1/wallet/central-bank';
+        $change = ['expected_version' => 0, 'bank_name' => 'Bank Satu', 'account_number' => '00000011', 'account_name' => 'CEO Uji', 'pin' => $pin];
+        Passport::actingAs($this->centralReviewer());
+        $this->putJson($url, $change)->assertForbidden();
+        Passport::actingAs($this->central);
+        $v = $this->putJson($url, $change)->assertOk()->json('data.version');
+        $this->putJson($url, $change)->assertConflict();
+        $new = $this->putJson($url, [...$change, 'expected_version' => $v, 'account_number' => '00000022'])->assertOk()->json('data.version');
+        Passport::actingAs($this->member);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.version', $new)->assertJsonPath('data.account_number', '00000022')->assertJsonPath('data.can_edit', false);
+        $id = $this->postJson('/api/v1/wallet/topups', [...$this->body(14000), 'bank_version' => $v])->assertCreated()->assertJsonPath('data.collector_snapshot.account_number', '00000011')->json('data.id');
+        $this->assertNull(IncomingReceipt::findOrFail($id)->community_id);
+        Passport::actingAs($this->founder);
+        $this->getJson('/api/v1/wallet/receipts?manage=1')->assertForbidden();
+        Passport::actingAs($this->central);
+        $this->getJson('/api/v1/wallet/receipts?manage=1')->assertOk()->assertJsonPath('data.items.0.id', $id);
+        $this->postJson('/api/v1/wallet/receipts/'.$id.'/verify', ['verified_amount' => 14000, 'bank_reference' => 'PUSAT-1', 'idempotency_key' => (string) Str::uuid()])->assertOk();
+        $this->assertSame(14000, $this->ledger->wallet($this->member)['available']);
+    }
+
+    public function test_circulation_counts_wallets_once_and_only_earned_income_can_move_to_the_authorized_owner(): void
+    {
+        $pin = '491728';
+        $this->founder->forceFill(['pin_hash' => Hash::make($pin)])->save();
+        $this->central->forceFill(['pin_hash' => Hash::make($pin)])->save();
+        config(['finance.owner_user_id' => $this->central->id]);
+        $other = Community::factory()->approved()->create();
+        CommunityMember::factory()->for($other)->for($this->member)->create();
+        $r = $this->submit(100000);
+        $this->receipts->verify($this->central, $r, 100000, 'WEALTH-TEST', (string) Str::uuid(), [
+            ['account_id' => $this->ledger->walletAccount(MemberIdentity::forUser($this->member))->id, 'amount' => 75000],
+            ['account_id' => $this->ledger->communityAccount($this->community)->id, 'amount' => 20000],
+            ['account_id' => $this->ledger->platformAccount()->id, 'amount' => 5000],
+        ]);
+        $url = '/api/v1/communities/'.$this->community->id.'/wallet/collect';
+        $data = ['pin' => $pin, 'amount' => 20000, 'idempotency_key' => (string) Str::uuid()];
+        Passport::actingAs($this->centralReviewer());
+        $this->getJson('/api/v1/wallet?scope=platform')->assertForbidden();
+        $this->postJson($url, $data)->assertForbidden();
+        Passport::actingAs($this->founder);
+        $this->getJson('/api/v1/wallet?scope=community&community_id='.$this->community->id)->assertOk()->assertJsonPath('data.circulation', 75000);
+        $id = $this->postJson($url, $data)->assertOk()->json('data.journal_id');
+        $this->postJson($url, $data)->assertOk()->assertJsonPath('data.journal_id', $id);
+        $this->postJson($url, [...$data, 'idempotency_key' => (string) Str::uuid()])->assertUnprocessable();
+        $this->assertSame(75000, $this->ledger->wallet($this->member)['available']);
+        Passport::actingAs($this->central);
+        $this->getJson('/api/v1/wallet?scope=platform')->assertOk()->assertJsonPath('data.circulation', 95000)->assertJsonPath('data.available', 5000);
+        $this->postJson('/api/v1/wallet/platform/collect', [...$data, 'amount' => 5000])->assertOk();
         $this->assertTrue($this->ledger->reconcile()['balanced']);
     }
 
