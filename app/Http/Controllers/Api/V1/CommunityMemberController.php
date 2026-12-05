@@ -58,11 +58,18 @@ class CommunityMemberController extends Controller
     /**
      * Keluar dari komunitas, atau membatalkan permintaan bergabung.
      */
+    public function enter(Request $request, Community $community): JsonResponse
+    {
+        $this->members->enter($this->actor($request), $community);
+
+        return ApiResponse::success(null);
+    }
+
     public function leave(Request $request, Community $community): JsonResponse
     {
         $this->members->leave($this->actor($request), $community);
 
-        return ApiResponse::success(null, 'Anda keluar dari komunitas');
+        return ApiResponse::success(null, 'Permintaan keluar dicatat');
     }
 
     public function approve(Request $request, Community $community, CommunityMember $member): JsonResponse

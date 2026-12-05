@@ -142,6 +142,9 @@ class BillingService
             $this->restoreLegacyRows($subject, $community, $member);
             $legacyEntryPayment = $subject->scheme === 'legacy_calendar' && $member?->user_id !== null ? DuesPayment::query()->where('community_id', $community->id)->where('user_id', $member->user_id)->whereIn('status', ['pending', 'approved'])->where('entry_fee', '>', 0)->oldest('id')->first() : null;
             $today = $through ?? $this->today();
+            if ($member?->leave_at !== null && $member->leave_at->isPast()) {
+                $today = $today->min($this->date($member->leave_at));
+            }
             if ($renew) {
                 $today = $this->date($subject->anchor_date)->addMonthsNoOverflow($subject->next_offset);
             }
@@ -183,7 +186,7 @@ class BillingService
                         break;
                     }
                 }
-                $exempt = $member !== null && $this->exemptRole($member->role)
+                $exempt = $member !== null && $this->staffExempt($member)
                     && ($subject->scheme !== 'legacy_calendar' || $start->greaterThanOrEqualTo($this->date($member->updated_at ?? $today)));
                 $amount = $subject->kind === 'platform' ? (int) config('finance.platform_monthly_amount', 100000) : ($exempt ? 0 : (int) ($community->dues_amount ?? 0));
                 $legacyMonth = $subject->scheme === 'legacy_calendar' ? $anchor->startOfMonth()->addMonths($subject->next_offset)->format('Y-m') : null;
@@ -275,10 +278,13 @@ class BillingService
         $state = 'expired';
         if ($subject->archived_at !== null || $member?->status === CommunityMemberStatus::Archived) {
             $state = 'archived';
+        } elseif ($member !== null && $this->staffExempt($member)) {
+            $state = 'exempt';
+            $until = null;
         } elseif ($trialActive && $arrears === 0) {
             $state = 'trial';
         } elseif ($arrears === 0 && $current !== null) {
-            $state = ($current->snapshot['exempt'] ?? false) ? 'exempt' : 'active';
+            $state = $member !== null && (int) $community->dues_amount === 0 && $current->amount === 0 ? 'exempt' : 'active';
         } elseif ($subject->scheme === 'legacy_calendar' && ($community->dues_amount ?? 0) <= 0 && $arrears === 0) {
             $state = 'exempt';
             $until = null;
@@ -305,9 +311,7 @@ class BillingService
             'settings' => [
                 'member_amount' => (int) ($community->dues_amount ?? 0), 'entry_fee' => $community->entry_fee,
                 'period_months' => (int) $community->dues_period_months, 'platform_monthly_amount' => (int) config('finance.platform_monthly_amount'),
-                'bank_name' => $scope === 'member' ? $community->dues_bank_name : config('finance.platform_bank_name'),
-                'account_number' => $scope === 'member' ? $community->dues_account_number : config('finance.platform_account_number'),
-                'account_name' => $scope === 'member' ? $community->dues_account_name : config('finance.platform_account_name'),
+                ...app(IncomingReceiptService::class)->collectorSnapshot($community, $scope),
             ],
             'can_manage' => $scope === 'platform' ? $viewer->hasRole('super-admin') : $viewer->can('manageDues', $community),
             'can_configure' => $viewer->can('configureDues', $community),
@@ -593,6 +597,7 @@ class BillingService
 
     public function process(): int
     {
+        app(CommunityMemberService::class)->finalizeDepartures();
         $count = 0;
         foreach (Community::query()->orderBy('id')->cursor() as $community) {
             $this->refresh($this->platformSubject($community));
@@ -690,8 +695,9 @@ class BillingService
 
     public function pauseMembership(CommunityMember $member): void
     {
-        $subject = $this->refresh($this->memberSubject($member));
-        $subject->update(['paused_at' => $this->today()->toDateString()]);
+        $cutoff = $member->leave_at !== null && $member->leave_at->isPast() ? $this->date($member->leave_at) : $this->today();
+        $subject = $this->refresh($this->memberSubject($member), through: $cutoff);
+        $subject->update(['paused_at' => $cutoff->toDateString()]);
     }
 
     /** @return list<int> */
@@ -805,9 +811,37 @@ class BillingService
         return $joined->greaterThan($start) ? $joined : $start;
     }
 
-    private function exemptRole(CommunityMemberRole $role): bool
+    public function resumeMemberRate(CommunityMember $member): void
     {
-        return in_array($role, [CommunityMemberRole::Creator, CommunityMemberRole::Admin, CommunityMemberRole::Coach], true);
+        if (! $member->isActive() || $this->staffExempt($member)) {
+            return;
+        }
+        $subject = $this->memberSubject($member);
+        $today = $this->today();
+        if ($subject->trial_end !== null && $today->lt($this->date($subject->trial_end))) {
+            return;
+        }
+        $exemption = BillingInvoice::query()->where('subject_id', $subject->id)->where('kind', 'member')
+            ->where('amount', 0)->where('status', 'paid')->where('snapshot->exempt', true)
+            ->whereDate('period_start', '<=', $today->toDateString())->whereDate('period_end', '>', $today->toDateString())->first();
+        $rate = (int) $member->community->dues_amount;
+        if ($exemption === null || $rate <= 0) {
+            return;
+        }
+        $end = $this->date($exemption->period_end);
+        $days = max(1, (int) $this->date($exemption->period_start)->diffInDays($end));
+        $remaining = (int) $today->diffInDays($end);
+        $amount = max(1, intdiv($rate * $remaining + intdiv($days, 2), $days));
+        BillingInvoice::query()->firstOrCreate(['source_key' => $exemption->source_key.':role-ended'], [
+            'id' => (string) Str::uuid(), 'subject_id' => $subject->id, 'community_id' => $member->community_id, 'member_identity_id' => $member->member_identity_id,
+            'kind' => 'member', 'period_start' => $today->toDateString(), 'period_end' => $end->toDateString(), 'amount' => $amount, 'paid_amount' => 0, 'status' => 'open',
+            'snapshot' => ['reason' => 'role_exemption_ended', 'covered_days' => $remaining, 'nominal_days' => $days, 'nominal_amount' => $rate],
+        ]);
+    }
+
+    public function staffExempt(CommunityMember $member): bool
+    {
+        return $member->isActive() && ($member->role !== CommunityMemberRole::Member || $member->user?->hasRole('super-admin') === true);
     }
 
     private function date(mixed $date): CarbonImmutable

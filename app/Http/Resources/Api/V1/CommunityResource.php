@@ -39,6 +39,7 @@ class CommunityResource extends JsonResource
             'members_count' => $this->whenCounted('members'),
             // `members` hanya dimuat untuk keanggotaan pengguna yang login.
             'my_role' => $this->when($this->relationLoaded('members'), fn (): ?string => $this->members->first()?->role->value),
+            'leave_at' => $this->when($this->relationLoaded('members'), fn (): ?string => $this->members->firstWhere('user_id', auth('api')->id())?->leave_at?->toIso8601String()),
             'my_status' => $this->when($this->relationLoaded('members'), fn (): ?string => $this->members->first()?->status->value),
         ];
     }

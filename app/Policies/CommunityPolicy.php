@@ -39,6 +39,11 @@ class CommunityPolicy
 
     public function configureDues(User $user, Community $community): bool
     {
+        return $this->manageMembers($user, $community);
+    }
+
+    public function assignAdmin(User $user, Community $community): bool
+    {
         $member = $community->membershipOf($user);
 
         return $member?->isActive() === true && $member->role === CommunityMemberRole::Creator;
@@ -46,7 +51,7 @@ class CommunityPolicy
 
     public function configureTraining(User $user, Community $community): bool
     {
-        return $community->membershipOf($user)?->role === CommunityMemberRole::Creator;
+        return $community->membershipOf($user)?->role->canManageMembers() === true;
     }
 
     public function recordMembers(User $user, Community $community): bool

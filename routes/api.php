@@ -159,6 +159,7 @@ Route::prefix('v1')->group(function (): void {
 
         Route::prefix('communities/{community}')->where(['community' => '[0-9]+'])->scopeBindings()->group(function (): void {
             Route::post('join', [CommunityMemberController::class, 'join'])->middleware('throttle:30,1');
+            Route::post('enter', [CommunityMemberController::class, 'enter']);
             Route::post('leave', [CommunityMemberController::class, 'leave']);
 
             Route::post('manual-members', [ManualMemberController::class, 'store'])->middleware('throttle:30,1');

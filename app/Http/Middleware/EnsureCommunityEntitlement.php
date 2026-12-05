@@ -33,11 +33,10 @@ class EnsureCommunityEntitlement
         if (str_starts_with($suffix, '/billing') || str_starts_with($suffix, '/dues')
             || str_starts_with($suffix, '/topups') || str_starts_with($suffix, '/receipts')
             || $suffix === '/wallet'
-            || in_array($suffix, ['/leave', '/card'], true)) {
+            || in_array($suffix, ['/leave', '/enter', '/card'], true)) {
             return $next($request);
         }
-        $privateRead = $suffix === '/members' || str_starts_with($suffix, '/manual-members');
-        if ($request->isMethod('GET') && ! $privateRead) {
+        if ($request->isMethod('GET') && $suffix === '') {
             return $next($request);
         }
 

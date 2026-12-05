@@ -62,6 +62,9 @@ class CommunityMemberService
                     $this->reject('community', 'Komunitas ini belum terverifikasi.');
                 }
                 $existing = $community->members()->where('user_id', $user->id)->lockForUpdate()->first();
+                if ($existing?->leave_at !== null) {
+                    $this->resolveDeparture($user, $existing, true);
+                }
                 if ($existing?->status === CommunityMemberStatus::Archived) {
                     app(BillingService::class)->prepareArchivedMembership($existing);
                     $existing->update(['status' => CommunityMemberStatus::Pending]);
@@ -89,19 +92,65 @@ class CommunityMemberService
      */
     public function leave(User $user, Community $community): void
     {
-        $member = $community->membershipOf($user);
+        DB::transaction(function () use ($user, $community): void {
+            Community::query()->whereKey($community->id)->lockForUpdate()->firstOrFail();
+            $member = $community->members()->where('user_id', $user->id)->lockForUpdate()->first();
+            if ($member === null || $member->role === CommunityMemberRole::Creator) {
+                $this->reject('community', 'Pendiri atau pengguna di luar komunitas tidak dapat mengajukan keluar.');
+            }
+            if ($member->status === CommunityMemberStatus::Archived) {
+                return;
+            }
+            if ($member->leave_at === null) {
+                $member->forceFill(['leave_at' => $member->isActive() ? now()->addHours(72) : now()])->save();
+                $this->log($user, $member, 'community_leave_requested', ['leave_at' => $member->leave_at?->toIso8601String()]);
+            }
+            $this->resolveDeparture($user, $member, false);
+        }, 3);
+    }
 
-        if ($member === null) {
-            $this->reject('community', 'Anda bukan anggota komunitas ini.');
+    public function enter(User $actor, Community $community): void
+    {
+        DB::transaction(function () use ($actor, $community): void {
+            Community::query()->whereKey($community->id)->lockForUpdate()->firstOrFail();
+            $member = $community->members()->where('user_id', $actor->id)->lockForUpdate()->first();
+            if ($member !== null) {
+                $this->resolveDeparture($actor, $member, true);
+            }
+        }, 3);
+    }
+
+    public function finalizeDepartures(): void
+    {
+        CommunityMember::query()->where('leave_at', '<=', now()->format('Y-m-d H:i:sP'))->chunkById(100, function ($members): void {
+            foreach ($members as $candidate) {
+                DB::transaction(function () use ($candidate): void {
+                    Community::query()->whereKey($candidate->community_id)->lockForUpdate()->firstOrFail();
+                    $member = CommunityMember::query()->lockForUpdate()->find($candidate->id);
+                    if ($member !== null && $member->user !== null) {
+                        $this->resolveDeparture($member->user, $member, false);
+                    }
+                }, 3);
+            }
+        });
+    }
+
+    private function resolveDeparture(User $actor, CommunityMember $member, bool $entered): void
+    {
+        if ($member->leave_at === null) {
+            return;
         }
+        if ($member->leave_at->isFuture()) {
+            if ($entered) {
+                $member->forceFill(['leave_at' => null])->save();
+                $this->log($actor, $member, 'community_leave_cancelled');
+            }
 
-        if ($member->role === CommunityMemberRole::Creator) {
-            $this->reject('community', 'Creator tidak bisa keluar dari komunitasnya.');
+            return;
         }
-
         app(BillingService::class)->pauseMembership($member);
-        $member->update(['status' => CommunityMemberStatus::Archived]);
-        $this->log($user, $member, 'community_member_left');
+        $member->forceFill(['leave_at' => null, 'status' => CommunityMemberStatus::Archived, 'role' => CommunityMemberRole::Member])->save();
+        $this->log($actor, $member, 'community_member_left');
     }
 
     /**
@@ -156,6 +205,7 @@ class CommunityMemberService
             app(BillingService::class)->refresh(app(BillingService::class)->memberSubject($member));
             $oldRole = $member->role;
             $member->update(['role' => $role]);
+            app(BillingService::class)->resumeMemberRate($member);
 
             $this->log($actor, $member, $role === CommunityMemberRole::Admin ? 'community_admin_granted' : ($oldRole === CommunityMemberRole::Admin ? 'community_admin_revoked' : 'community_role_updated'), ['old_role' => $oldRole->value, 'new_role' => $role->value]);
 
@@ -187,7 +237,7 @@ class CommunityMemberService
 
             $event = $member->isActive() ? 'community_member_removed' : 'community_member_rejected';
             app(BillingService::class)->pauseMembership($member);
-            $member->update(['status' => CommunityMemberStatus::Archived]);
+            $member->forceFill(['status' => CommunityMemberStatus::Archived, 'leave_at' => null])->save();
 
             $this->log($actor, $member, $event);
         });

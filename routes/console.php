@@ -1,5 +1,6 @@
 <?php
 
+use App\Services\CommunityMemberService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -16,3 +17,5 @@ Schedule::command('assets:hard-delete-expired')->dailyAt('02:00')->withoutOverla
 Schedule::command('geoip:update')->dailyAt('03:00')->withoutOverlapping();
 
 Schedule::command('billing:process')->dailyAt('00:05')->timezone('Asia/Jakarta')->withoutOverlapping();
+
+Schedule::call(fn () => app(CommunityMemberService::class)->finalizeDepartures())->name('community:finalize-departures')->everyMinute()->withoutOverlapping();

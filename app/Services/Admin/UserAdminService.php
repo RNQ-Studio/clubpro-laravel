@@ -2,11 +2,14 @@
 
 namespace App\Services\Admin;
 
+use App\Models\CommunityMember;
 use App\Models\User;
 use App\Services\Auth\AuthService;
+use App\Services\BillingService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -93,9 +96,22 @@ class UserAdminService
             $this->reject('super_admin', 'Email akun ini belum terverifikasi. Minta pengguna masuk dengan Google terlebih dahulu.');
         }
 
-        $enabled ? $target->assignRole(self::SUPER_ADMIN) : $target->removeRole(self::SUPER_ADMIN);
-
-        $this->log($actor, $target, $enabled ? 'super_admin_granted' : 'super_admin_revoked');
+        DB::transaction(function () use ($target, $enabled, $actor): void {
+            $locked = User::query()->lockForUpdate()->findOrFail($target->id);
+            $members = CommunityMember::query()->where('user_id', $locked->id)->where('status', 'active')->orderBy('community_id')->get();
+            $billing = app(BillingService::class);
+            foreach ($members as $member) {
+                $billing->refresh($billing->memberSubject($member));
+            }
+            $enabled ? $locked->assignRole(self::SUPER_ADMIN) : $locked->removeRole(self::SUPER_ADMIN);
+            if (! $enabled) {
+                foreach ($members as $member) {
+                    $billing->resumeMemberRate($member->refresh());
+                }
+            }
+            $this->log($actor, $locked, $enabled ? 'super_admin_granted' : 'super_admin_revoked');
+        }, 3);
+        $target->unsetRelation('roles');
 
         return $this->detail($target);
     }

@@ -97,7 +97,7 @@ class DuesService
         $rows ??= $this->rowsOf($community, [$userId])[$userId] ?? [];
         $from = $this->billableFrom($community, $member);
         $today = $this->today();
-        if ($member !== null && $member->billing_scheme === 'anniversary') {
+        if ($member !== null && ($member->billing_scheme === 'anniversary' || app(BillingService::class)->staffExempt($member))) {
             $billing = app(BillingService::class);
             $subject = $billing->memberSubject($member);
             $entitlement = $billing->entitlement($subject);
@@ -107,7 +107,7 @@ class DuesService
                 $months[] = ['month' => $month, 'status' => ($rows[$month] ?? DuesMonthStatus::None)->value];
             }
 
-            return ['billable_from' => $from?->format('Y-m'), 'arrears_count' => BillingInvoice::query()->whereIn('subject_id', [$subject->id, ...BillingSubject::query()->where('merged_into_subject_id', $subject->id)->pluck('id')->all()])->whereIn('status', ['open', 'partially_paid'])->where('kind', 'member')->whereDate('period_start', '<=', $today->toDateString())->count(), 'paid_until' => null, 'entry_fee_paid' => $member->entry_fee_paid_at !== null, 'months' => $months, 'billing_scheme' => 'anniversary', 'calendar_read_only' => true, 'calendar_label' => 'Riwayat kalender lama; masa aktif mengikuti periode pembayaran.', 'billing' => $entitlement];
+            return ['billable_from' => $from?->format('Y-m'), 'arrears_count' => BillingInvoice::query()->whereIn('subject_id', [$subject->id, ...BillingSubject::query()->where('merged_into_subject_id', $subject->id)->pluck('id')->all()])->whereIn('status', ['open', 'partially_paid'])->where('kind', 'member')->whereDate('period_start', '<=', $today->toDateString())->count(), 'paid_until' => null, 'entry_fee_paid' => $member->entry_fee_paid_at !== null, 'months' => $months, 'billing_scheme' => $subject->scheme, 'calendar_read_only' => true, 'calendar_label' => 'Riwayat kalender lama; masa aktif mengikuti periode pembayaran.', 'billing' => $entitlement];
         }
 
         $months = [];
@@ -134,7 +134,7 @@ class DuesService
      */
     public function nextUnpaidMonths(Community $community, int $userId, ?CommunityMember $member, int $limit = self::MAX_MONTHS_PER_PAYMENT): array
     {
-        if ($member?->billing_scheme === 'anniversary') {
+        if ($member !== null && ($member->billing_scheme === 'anniversary' || app(BillingService::class)->staffExempt($member))) {
             return [];
         }
         $from = $this->billableFrom($community, $member);
@@ -249,7 +249,7 @@ class DuesService
                 }
 
                 $subject = app(BillingService::class)->memberSubject($member);
-                if ($subject->scheme !== 'legacy_calendar') {
+                if ($subject->scheme !== 'legacy_calendar' || app(BillingService::class)->staffExempt($member)) {
                     $this->reject('months_count', 'Gunakan menu Pembayaran keanggotaan untuk tagihan berdasarkan masa aktif.');
                 }
                 $months = $this->nextUnpaidMonths($community, (int) $payer->getKey(), $member, $monthsCount);
@@ -392,7 +392,7 @@ class DuesService
         $members = $community->members()
             ->select('community_members.*')
             ->join('users', 'users.id', '=', 'community_members.user_id')
-            ->with('user')
+            ->with('user.roles')
             ->where('community_members.status', CommunityMemberStatus::Active)
             ->when($search !== '', function (Builder $query) use ($search): void {
                 $query->whereRaw('lower(users.name) like ?', ['%'.addcslashes(mb_strtolower($search), '\\%_').'%']);

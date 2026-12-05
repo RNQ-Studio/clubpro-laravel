@@ -100,12 +100,12 @@ class CommunityDuesTest extends TestCase
         $this->assertSame(50000, $log->properties['settings']['dues_amount']);
     }
 
-    public function test_admin_dapat_mengelola_bukti_tetapi_tarif_hanya_pendiri(): void
+    public function test_admin_dapat_mengelola_bukti_dan_tarif_komunitas(): void
     {
         $admin = $this->join('Admin', '2025-01-01 00:00:00', admin: true);
         Passport::actingAs($admin);
 
-        $this->putJson($this->url('dues/settings'), $this->settings())->assertForbidden();
+        $this->putJson($this->url('dues/settings'), $this->settings())->assertOk();
         $this->getJson($this->url('dues/payments'))->assertOk();
     }
 
@@ -329,7 +329,7 @@ class CommunityDuesTest extends TestCase
         ])->assertUnprocessable()->assertJsonValidationErrors('proof_asset_id');
     }
 
-    public function test_pengelola_juga_membayar_iurannya_sendiri(): void
+    public function test_pendiri_bebas_iuran_anggota_meski_menggunakan_menu_lama(): void
     {
         $this->configure();
         Passport::actingAs($this->creator);
@@ -337,7 +337,8 @@ class CommunityDuesTest extends TestCase
         $this->postJson($this->url('dues/payments'), [
             'months_count' => 1,
             'proof_asset_id' => $this->proof($this->creator)->id,
-        ])->assertCreated()->assertJsonPath('data.user.name', 'Creator');
+        ])->assertUnprocessable();
+        $this->assertDatabaseMissing('dues_payments', ['user_id' => $this->creator->id]);
     }
 
     public function test_terima_pembayaran_bulan_dan_uang_masuk_lunas(): void

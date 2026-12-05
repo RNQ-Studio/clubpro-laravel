@@ -5,6 +5,7 @@ namespace Tests\Feature\Api;
 use App\Models\Community;
 use App\Models\CommunityMember;
 use App\Models\User;
+use App\Services\CommunityMemberService;
 use App\Support\Enums\CommunityMemberRole;
 use App\Support\Enums\CommunityMemberStatus;
 use Database\Seeders\RolePermissionSeeder;
@@ -343,6 +344,16 @@ class CommunityMemberTest extends TestCase
 
         $this->postJson($this->url('leave'))->assertOk();
 
+        $deadline = $member->refresh()->leave_at;
+        $this->assertNotNull($deadline);
+        $this->travelTo($deadline->copy()->subSecond());
+        $this->postJson($this->url('leave'))->assertOk();
+        $this->assertEquals($deadline, $member->refresh()->leave_at);
+        $this->postJson($this->url('enter'))->assertOk();
+        $this->assertNull($member->refresh()->leave_at);
+        $this->postJson($this->url('leave'))->assertOk();
+        $this->travelTo($member->refresh()->leave_at);
+        app(CommunityMemberService::class)->finalizeDepartures();
         $this->assertDatabaseHas('community_members', ['id' => $member->id, 'status' => 'archived']);
     }
 

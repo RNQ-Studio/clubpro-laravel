@@ -14,6 +14,7 @@ use App\Models\IncomingReceipt;
 use App\Models\MemberIdentity;
 use App\Models\MemberInvitation;
 use App\Models\User;
+use App\Services\Admin\UserAdminService;
 use App\Services\BillingService;
 use App\Services\CommunityMemberService;
 use App\Services\DuesService;
@@ -170,7 +171,7 @@ class MembershipBillingTest extends TestCase
         $first = BillingInvoice::query()->where('subject_id', $subject->id)->where('kind', 'member')->firstOrFail();
         $this->assertSame(50000, $first->amount);
         app(CommunityMemberService::class)->setRole($this->founder, $this->membership, CommunityMemberRole::Coach);
-        $this->getJson($this->url())->assertJsonPath('data.entitlement.arrears_amount', 60000)->assertJsonPath('data.entitlement.active', false);
+        $this->getJson($this->url())->assertJsonPath('data.entitlement.arrears_amount', 60000)->assertJsonPath('data.entitlement.active', true);
         $billing->settings($this->founder, $this->community, ['dues_amount' => 90000, 'dues_period_months' => 2]);
         $this->travelTo(Carbon::parse('2026-02-28 12:00:00', 'Asia/Jakarta'));
         $billing->refresh($subject);
@@ -179,17 +180,45 @@ class MembershipBillingTest extends TestCase
         $this->assertSame(0, $next->amount);
         $this->assertSame('2026-04-30', $next->period_end->toDateString());
         $billing->settings($this->founder, $this->community, ['dues_amount' => 0]);
-        $this->getJson($this->url())->assertJsonPath('data.entitlement.active', false)->assertJsonPath('data.entitlement.arrears_amount', 60000);
+        $this->getJson($this->url())->assertJsonPath('data.entitlement.active', true)->assertJsonPath('data.entitlement.arrears_amount', 60000);
     }
 
-    public function test_officer_is_not_exempt_while_admin_and_coach_are_exempt(): void
+    public function test_officer_admin_and_coach_are_exempt(): void
     {
         $this->travelTo(Carbon::parse('2026-01-31 12:00:00', 'Asia/Jakarta'));
-        foreach (['officer' => 60000, 'admin' => 0, 'coach' => 0] as $role => $expected) {
+        foreach (['officer' => 0, 'admin' => 0, 'coach' => 0] as $role => $expected) {
             $user = User::factory()->create();
             $member = CommunityMember::factory()->for($this->community)->for($user)->create(['role' => $role, 'joined_at' => Carbon::parse('2026-01-24', 'Asia/Jakarta'), 'billing_scheme' => 'anniversary']);
             $state = app(BillingService::class)->entitlement(app(BillingService::class)->memberSubject($member));
             $this->assertSame($expected, $state['arrears_amount']);
+        }
+    }
+
+    public function test_return_to_regular_membership_bills_only_remaining_days_after_a_free_role(): void
+    {
+        $billing = app(BillingService::class);
+        foreach (['officer', 'super-admin'] as $role) {
+            $this->travelTo(Carbon::parse('2026-01-24 12:00:00', 'Asia/Jakarta'));
+            $user = User::factory()->create();
+            $member = CommunityMember::factory()->for($this->community)->for($user)->create([
+                'role' => $role === 'officer' ? 'officer' : 'member', 'joined_at' => now(), 'billing_scheme' => 'anniversary',
+            ]);
+            if ($role === 'super-admin') {
+                app(UserAdminService::class)->setSuperAdmin($this->founder, $user, true);
+            }
+            $this->travelTo(Carbon::parse('2026-02-14 12:00:00', 'Asia/Jakarta'));
+            $subject = $billing->memberSubject($member);
+            $this->assertSame('exempt', $billing->entitlement($subject)['state']);
+            if ($role === 'officer') {
+                app(CommunityMemberService::class)->setRole($this->founder, $member, CommunityMemberRole::Member);
+            } else {
+                app(UserAdminService::class)->setSuperAdmin($this->founder, $user, false);
+            }
+            $billing->resumeMemberRate($member->refresh());
+            $resumed = $billing->entitlement($subject);
+            $this->assertSame('expired', $resumed['state']);
+            $this->assertSame(25000, $resumed['arrears_amount']);
+            $this->assertSame(1, BillingInvoice::query()->where('subject_id', $subject->id)->where('snapshot->reason', 'role_exemption_ended')->count());
         }
     }
 
@@ -614,7 +643,7 @@ class MembershipBillingTest extends TestCase
     private function fund(User $user, int $amount): void
     {
         $receipt = $this->receipt($user, $amount, 'topup');
-        app(IncomingReceiptService::class)->verify($this->founder, $receipt, $amount, 'FUND-'.Str::uuid(), (string) Str::uuid());
+        app(IncomingReceiptService::class)->verify($this->centralReviewer(), $receipt, $amount, 'FUND-'.Str::uuid(), (string) Str::uuid());
     }
 
     /** @param list<string> $ids */

@@ -25,6 +25,7 @@ use Illuminate\Support\Carbon;
  * @property-read MemberIdentity|null $identity
  * @property CommunityMemberRole $role
  * @property CommunityMemberStatus $status
+ * @property Carbon|null $leave_at
  * @property Carbon|null $joined_at
  * @property Carbon|null $entry_fee_paid_at
  * @property Carbon|null $created_at
@@ -57,12 +58,18 @@ class CommunityMember extends Model
         return $this->belongsTo(MemberIdentity::class, 'member_identity_id');
     }
 
+    public function setLeaveAtAttribute(?\DateTimeInterface $deadline): void
+    {
+        $this->attributes['leave_at'] = $deadline?->format('Y-m-d H:i:sP');
+    }
+
     protected function casts(): array
     {
         return [
             'role' => CommunityMemberRole::class,
             'status' => CommunityMemberStatus::class,
             'joined_at' => 'datetime',
+            'leave_at' => 'datetime',
             'entry_fee_paid_at' => 'datetime',
         ];
     }
