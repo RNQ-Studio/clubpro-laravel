@@ -20,6 +20,6 @@ class MarketplaceRequest extends FormRequest
         }
         $rules = ['product_id' => ['required', 'uuid'], 'quantity' => ['required', 'integer', 'min:1', 'max:1000000']];
 
-        return $method === 'quote' ? $rules : [...$rules, 'expected_version' => ['required', 'integer', 'min:1'], 'expected_unit_price' => ['required', 'integer', 'min:1'], 'pin' => ['required', 'digits:6'], 'idempotency_key' => ['required', 'uuid'], 'acknowledged' => ['required', 'accepted']];
+        return $method === 'quote' ? $rules : [...$rules, 'shipping_address' => ['nullable', 'string', 'max:1000'], 'contact' => ['nullable', 'string', 'max:100'], 'buyer_note' => ['nullable', 'string', 'max:500'], 'expected_version' => ['required', 'integer', 'min:1'], 'expected_unit_price' => ['required', 'integer', 'min:1'], 'pin' => ['required', 'digits:6'], 'idempotency_key' => ['required', 'uuid'], 'acknowledged' => ['required', 'accepted']];
     }
 }

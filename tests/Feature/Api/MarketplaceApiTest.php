@@ -72,7 +72,7 @@ class MarketplaceApiTest extends TestCase
     public function test_checkout_atomically_moves_existing_wallet_stocks_snapshot_history_and_retry(): void
     {
         $product = $this->product();
-        $data = $this->checkoutData($product);
+        $data = [...$this->checkoutData($product), 'shipping_address' => 'Jalan Lapangan 7', 'buyer_note' => 'Titip di sekretariat', 'contact' => 'Kontak fixture'];
         Passport::actingAs($this->sender);
         $this->postJson('/api/v1/marketplace/quote', ['product_id' => $product->id, 'quantity' => 1])->assertOk()->assertJsonPath('data.total', 40000)->assertJsonPath('data.available_balance', 100000)->assertJsonPath('data.no_refund', true);
         $response = $this->postJson('/api/v1/marketplace/orders', $data)->assertCreated()->assertJsonPath('data.status', 'succeeded');
@@ -88,7 +88,7 @@ class MarketplaceApiTest extends TestCase
         $this->assertTrue($this->ledger->reconcile()['balanced']);
         Passport::actingAs($this->recipient);
         $this->getJson('/api/v1/marketplace/orders?direction=sales')->assertOk()->assertJsonPath('data.items.0.idempotency_key', null);
-        $this->getJson('/api/v1/marketplace/orders/'.$id)->assertOk();
+        $this->getJson('/api/v1/marketplace/orders/'.$id)->assertOk()->assertJsonPath('data.snapshot.shipping_address', 'Jalan Lapangan 7')->assertJsonPath('data.snapshot.buyer_note', 'Titip di sekretariat')->assertJsonPath('data.snapshot.contact', 'Kontak fixture');
         $new = $this->productPhoto();
         $this->putJson('/api/v1/marketplace/products/'.$product->id, [...$this->productData($new, price: 80000), 'expected_version' => 1])->assertOk();
         $this->getJson('/api/v1/marketplace/orders/'.$id)->assertOk()->assertJsonPath('data.unit_price', 40000)->assertJsonPath('data.snapshot.product.photo_asset_id', $product->photo_asset_id);
