@@ -79,7 +79,9 @@ trait PayoutFixture
     {
         $proof = $this->proof($user);
         $receipts = app(IncomingReceiptService::class);
+        $this->nextReceiptUsesHistoricalBank($community);
         $receipt = $receipts->submit($user, $community, ['claimed_amount' => $amount, 'proof_asset_id' => $proof->id, 'bank_reference' => 'CLAIM-'.Str::uuid(), 'idempotency_key' => (string) Str::uuid()]);
+
         $receipts->verify($reviewer, $receipt, $amount, 'FUNDED-'.Str::uuid(), (string) Str::uuid());
     }
 

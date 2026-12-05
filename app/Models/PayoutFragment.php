@@ -13,6 +13,7 @@ use Illuminate\Support\Carbon;
  * @property string $proof_digest
  * @property string $reference_digest
  * @property string $bank_reference
+ * @property int $bank_fee
  * @property int $amount
  * @property string $status
  * @property int $submitted_by
@@ -30,10 +31,10 @@ class PayoutFragment extends Model
 
     protected $dateFormat = 'Y-m-d H:i:s.uP';
 
-    protected $fillable = ['payout_part_id', 'proof_asset_id', 'proof_digest', 'reference_digest', 'bank_reference', 'amount', 'status', 'submitted_by', 'verified_by', 'verified_at', 'note', 'journal_id', 'idempotency_key', 'payload_hash'];
+    protected $fillable = ['payout_part_id', 'proof_asset_id', 'proof_digest', 'reference_digest', 'bank_reference', 'amount', 'bank_fee', 'status', 'submitted_by', 'verified_by', 'verified_at', 'note', 'journal_id', 'idempotency_key', 'payload_hash'];
 
     protected function casts(): array
     {
-        return ['amount' => 'integer', 'verified_at' => 'datetime'];
+        return ['amount' => 'integer', 'bank_fee' => 'integer', 'verified_at' => 'datetime'];
     }
 }

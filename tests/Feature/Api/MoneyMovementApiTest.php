@@ -27,6 +27,36 @@ class MoneyMovementApiTest extends TestCase
         $this->fixture();
     }
 
+    public function test_withdrawal_minimum_net_bank_fee_and_transfer_note_are_recorded_without_double_charge(): void
+    {
+        Passport::actingAs($this->sender);
+        $this->postJson('/api/v1/payouts', $this->payoutData(9999))->assertUnprocessable();
+        $id = $this->postJson('/api/v1/payouts', $this->payoutData(10000))->assertCreated()->json('data.id');
+        $part = PayoutPart::query()->where('payout_id', $id)->firstOrFail();
+        $proof = $this->proof($this->founder);
+        $this->movement->transition($this->founder, $part, 'process', ['expected_version' => $part->version, 'idempotency_key' => (string) Str::uuid(), 'note' => 'Periksa rekening']);
+        $payload = ['expected_version' => $part->fresh()->version, 'proof_asset_id' => $proof->id, 'amount' => 7500, 'bank_fee' => 2500, 'bank_reference' => 'BANK-FEE-1', 'account_number' => $this->fixtureBankNumber, 'account_name' => 'Pihak Ketiga Fixture', 'note' => 'Sesuai bukti', 'idempotency_key' => (string) Str::uuid()];
+        $this->movement->submitProof($this->founder, $part, $payload);
+        $fragment = PayoutFragment::query()->where('payout_part_id', $part->id)->firstOrFail();
+        $this->movement->verifyFragment($this->founder, $part, $fragment, ['expected_version' => $part->fresh()->version, 'idempotency_key' => (string) Str::uuid()]);
+        $this->getJson('/api/v1/payouts/'.$id)->assertOk()->assertJsonPath('data.status', 'succeeded')->assertJsonPath('data.parts.0.fragments.0.bank_fee', 2500)->assertJsonPath('data.parts.0.fragments.0.net_amount', 7500);
+        $data = [...$this->transferData(12000), 'note' => 'Sewa lapangan'];
+        $transfer = $this->movement->transfer($this->sender, $data);
+        $this->assertSame('Sewa lapangan', $transfer->snapshot['note']);
+        $this->assertSame($transfer->id, $this->movement->transfer($this->sender, $data)->id);
+        $this->getJson('/api/v1/wallet/transactions/'.$transfer->journal_id)->assertOk()->assertJsonPath('data.metadata.note', 'Sewa lapangan');
+    }
+
+    public function test_personal_wallet_can_request_manual_payout_without_a_community_origin(): void
+    {
+        Passport::actingAs($this->sender);
+        $data = $this->payoutData(10000);
+        unset($data['community_id']);
+        $response = $this->postJson('/api/v1/payouts', $data)->assertCreated()->assertJsonPath('data.community_id', null);
+        $this->postJson('/api/v1/payouts', $data)->assertCreated()->assertJsonPath('data.id', $response->json('data.id'));
+        $this->assertSame(10000, $this->ledger->wallet($this->sender)['held']);
+    }
+
     public function test_primary_third_party_leading_zero_snapshot_and_private_lists(): void
     {
         Passport::actingAs($this->sender);

@@ -72,12 +72,22 @@ class MoneyMovementService
     public function canManage(User $actor, PayoutPart $part): bool
     {
         if ($part->community_id === null) {
-            return $actor->hasRole('super-admin');
+            return $actor->is_active && ($actor->hasRole('super-admin') || app(TreasuryService::class)->owner($actor));
         }
         $community = Community::query()->find($part->community_id);
         $member = $community?->membershipOf($actor);
 
         return $actor->is_active && $member !== null && $member->status->value === 'active' && $member->merged_into_member_id === null && in_array($member->role->value, ['creator', 'admin'], true);
+    }
+
+    public function canShareVerified(User $actor, PayoutPart $part): bool
+    {
+        if ($part->community_id !== null || $part->verified_amount <= 0 || ! $actor->is_active) {
+            return false;
+        }
+        $communityId = Payout::query()->whereKey($part->payout_id)->value('community_id');
+
+        return CommunityMember::query()->where('user_id', $actor->id)->where('community_id', $communityId)->where('status', 'active')->whereNull('merged_into_member_id')->whereIn('role', ['creator', 'admin'])->exists();
     }
 
     public function assertManage(User $actor, PayoutPart $part): void
@@ -123,8 +133,8 @@ class MoneyMovementService
             $recipientCommunity = Community::query()->findOrFail($data['recipient_community_id']);
             $this->requireMember($recipient->user, $recipientCommunity, true);
             abort_unless($recipient->is_public || $recipientCommunity->id === $community->id, 403, 'Penerima lintas komunitas tidak tersedia dalam direktori publik.');
-            $transfer = MemberTransfer::query()->create(['user_id' => $actor->id, 'sender_identity_id' => $sender->id, 'recipient_identity_id' => $recipient->id, 'community_id' => $community->id, 'recipient_community_id' => $recipientCommunity->id, 'amount' => $data['amount'], 'idempotency_key' => $key, 'payload_hash' => $hash, 'snapshot' => ['sender' => ['identity_id' => $sender->id, 'name' => $sender->name], 'recipient' => ['identity_id' => $recipient->id, 'name' => $recipient->name], 'recipient_community_name' => $recipientCommunity->name]]);
-            $journal = $this->ledger->transfer($actor, 'transfer:'.$transfer->id, 'member_transfer', $this->ledger->walletAccount($sender), $this->ledger->walletAccount($recipient), $data['amount'], $community, ['reference' => $transfer->id]);
+            $transfer = MemberTransfer::query()->create(['user_id' => $actor->id, 'sender_identity_id' => $sender->id, 'recipient_identity_id' => $recipient->id, 'community_id' => $community->id, 'recipient_community_id' => $recipientCommunity->id, 'amount' => $data['amount'], 'idempotency_key' => $key, 'payload_hash' => $hash, 'snapshot' => ['note' => $data['note'] ?? null, 'sender' => ['identity_id' => $sender->id, 'name' => $sender->name], 'recipient' => ['identity_id' => $recipient->id, 'name' => $recipient->name], 'recipient_community_name' => $recipientCommunity->name]]);
+            $journal = $this->ledger->transfer($actor, 'transfer:'.$transfer->id, 'member_transfer', $this->ledger->walletAccount($sender), $this->ledger->walletAccount($recipient), $data['amount'], $community, ['reference' => $transfer->id, 'note' => $data['note'] ?? null]);
             $transfer->update(['journal_id' => $journal->id]);
 
             return $transfer;
@@ -148,9 +158,12 @@ class MoneyMovementService
 
                 return $existing;
             }
+            abort_if($data['amount'] < 10000, 422, 'Minimal pencairan Rp10.000 sebelum biaya bank.');
             $this->verifyPin($actor, $pin);
-            $community = Community::query()->findOrFail($data['community_id']);
-            $this->requireMember($actor, $community); // Expired users retain access to their own funds.
+            $community = isset($data['community_id']) ? Community::query()->findOrFail($data['community_id']) : null;
+            if ($community !== null) {
+                $this->requireMember($actor, $community);
+            }
             $bank = PrimaryBankAccount::query()->where('user_id', $actor->id)->lockForUpdate()->first();
             abort_unless($bank !== null && $bank->version === $data['bank_account_version'] && ($data['acknowledged'] ?? false) === true, 409, 'Rekening berubah atau belum dikonfirmasi. Muat ulang tujuan.');
             $identity = MemberIdentity::forUser($actor);
@@ -172,7 +185,7 @@ class MoneyMovementService
                 }
             }
             abort_unless($remaining === 0, 422, 'Saldo tersedia tidak cukup. Dana paket dan pencairan lain tidak dapat digunakan.');
-            $payout = Payout::query()->create(['user_id' => $actor->id, 'member_identity_id' => $identity->id, 'community_id' => $community->id, 'bank_snapshot' => $bank->details, 'member_name' => $identity->name, 'amount' => $data['amount'], 'verified_amount' => 0, 'status' => 'requested', 'version' => 1, 'idempotency_key' => $key, 'payload_hash' => $hash]);
+            $payout = Payout::query()->create(['user_id' => $actor->id, 'member_identity_id' => $identity->id, 'community_id' => $community?->id, 'bank_snapshot' => $bank->details, 'member_name' => $identity->name, 'amount' => $data['amount'], 'verified_amount' => 0, 'status' => 'requested', 'version' => 1, 'idempotency_key' => $key, 'payload_hash' => $hash]);
             $reservation = $this->ledger->reserve($actor, $identity, $data['amount'], 'held', 'payout:'.$payout->id, 'payout:'.$payout->id, $community);
             foreach ($sources as $custodian => $source) {
                 $part = PayoutPart::query()->create(['payout_id' => $payout->id, 'community_id' => $source['community_id'], 'custodian_key' => $custodian, 'amount' => $source['amount'], 'verified_amount' => 0, 'status' => 'requested', 'version' => 1, 'reservation_id' => $reservation->id, 'allocations' => $source['allocations']]);
@@ -253,13 +266,14 @@ class MoneyMovementService
             abort_unless(in_array($part->status, ['processing', 'uncertain'], true), 409, 'Mulai proses pencairan sebelum mencatat bukti.');
             $bank = $payout->bank_snapshot;
             abort_unless(hash_equals((string) $bank['account_number'], $data['account_number']) && mb_strtolower(trim($bank['account_name'])) === mb_strtolower(trim($data['account_name'])), 422, 'Tujuan transfer tidak sesuai snapshot permintaan.');
+            $data['amount'] = $this->grossPayout($data['amount'], $data['bank_fee'] ?? 0);
             $pending = (int) PayoutFragment::query()->where('payout_part_id', $part->id)->where('status', 'pending')->sum('amount');
             abort_if($part->verified_amount + $pending + $data['amount'] > $part->amount, 422, 'Nominal melebihi sisa permintaan.');
             $reference = mb_strtoupper(trim($data['bank_reference']));
             $this->ledger->lockOperation('cash-proof:'.$digest);
             $this->ledger->lockOperation('cash-reference:'.$reference);
             abort_if(PayoutFragment::query()->where('proof_digest', $digest)->orWhere('reference_digest', hash('sha256', $reference))->exists() || DB::table('ledger_cash_events')->where('namespace', 'outgoing')->where(fn ($q) => $q->where('proof_digest', $digest)->orWhere('bank_reference', $reference))->exists(), 409, 'Bukti atau referensi kas keluar sudah digunakan.');
-            PayoutFragment::query()->create(['payout_part_id' => $part->id, 'proof_asset_id' => $data['proof_asset_id'], 'proof_digest' => $digest, 'reference_digest' => hash('sha256', $reference), 'bank_reference' => $reference, 'amount' => $data['amount'], 'status' => 'pending', 'submitted_by' => $actor->id, 'note' => $data['note'], 'idempotency_key' => $key, 'payload_hash' => $hash]);
+            PayoutFragment::query()->create(['payout_part_id' => $part->id, 'proof_asset_id' => $data['proof_asset_id'], 'proof_digest' => $digest, 'reference_digest' => hash('sha256', $reference), 'bank_reference' => $reference, 'amount' => $data['amount'], 'bank_fee' => $data['bank_fee'] ?? 0, 'status' => 'pending', 'submitted_by' => $actor->id, 'note' => $data['note'], 'idempotency_key' => $key, 'payload_hash' => $hash]);
             $part->update(['status' => 'uncertain', 'version' => $part->version + 1]);
             $this->event($actor, $part, 'uncertain', 'Bukti dicatat; belum diverifikasi. '.$data['note'], 'proof', $key, $hash);
 
@@ -288,6 +302,7 @@ class MoneyMovementService
             abort_unless($fragment->status === 'pending' && $part->status === 'uncertain', 409, 'Hanya input bukti yang belum diverifikasi dapat diperbaiki.');
             $bank = $payout->bank_snapshot;
             abort_unless(hash_equals($bank['account_number'], $data['account_number']) && mb_strtolower(trim($bank['account_name'])) === mb_strtolower(trim($data['account_name'])), 422, 'Tujuan transfer tidak sesuai snapshot.');
+            $data['amount'] = $this->grossPayout($data['amount'], $data['bank_fee'] ?? 0);
             $otherPending = (int) PayoutFragment::query()->where('payout_part_id', $part->id)->where('status', 'pending')->where('id', '<>', $fragment->id)->sum('amount');
             abort_if($part->verified_amount + $otherPending + $data['amount'] > $part->amount, 422, 'Nominal melebihi sisa.');
             $reference = mb_strtoupper(trim($data['bank_reference']));
@@ -295,7 +310,7 @@ class MoneyMovementService
             $this->ledger->lockOperation('cash-reference:'.$reference);
             abort_if(PayoutFragment::query()->where('reference_digest', $referenceDigest)->where('id', '<>', $fragment->id)->exists() || DB::table('ledger_cash_events')->where('namespace', 'outgoing')->where('bank_reference', $reference)->exists(), 409, 'Referensi kas keluar sudah dipakai.');
             $before = $fragment->amount;
-            $fragment->update(['amount' => $data['amount'], 'bank_reference' => $reference, 'reference_digest' => $referenceDigest, 'note' => $data['note']]);
+            $fragment->update(['amount' => $data['amount'], 'bank_fee' => $data['bank_fee'] ?? 0, 'bank_reference' => $reference, 'reference_digest' => $referenceDigest, 'note' => $data['note']]);
             $part->update(['version' => $part->version + 1]);
             $this->event($actor, $part, 'uncertain', 'Koreksi input nominal '.$before.' menjadi '.$data['amount'].'. '.$data['note'], 'correct', $key, $hash);
 
@@ -409,6 +424,13 @@ class MoneyMovementService
     {
         PayoutEvent::query()->create(['payout_part_id' => $part->id, 'actor_id' => $actor->id, 'actor_name' => $actor->name, 'status' => $status, 'note' => $note, 'operation' => $operation, 'idempotency_key' => $key, 'payload_hash' => $hash, 'created_at' => now()->format('Y-m-d H:i:s.uP')]);
         activity('finance')->causedBy($actor)->performedOn(User::query()->findOrFail(Payout::query()->findOrFail($part->payout_id)->user_id))->event('payout_'.$operation)->withProperties(['payout_id' => $part->payout_id, 'part_id' => $part->id, 'status' => $status, 'version' => $part->version])->log('Status pencairan diperbarui.');
+    }
+
+    private function grossPayout(int $net, mixed $fee): int
+    {
+        abort_unless(is_int($fee) && $fee >= 0 && $fee <= (int) config('finance.max_transaction') - $net, 422, 'Biaya bank tidak valid.');
+
+        return $net + $fee;
     }
 
     private function assertIntegerAmount(mixed $amount): void

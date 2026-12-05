@@ -64,7 +64,7 @@ class SensitiveAssetService
             $fragment = PayoutFragment::query()->where('proof_asset_id', $asset->id)->first();
             if ($fragment !== null) {
                 $part = PayoutPart::query()->findOrFail($fragment->payout_part_id);
-                $allowed = Payout::query()->findOrFail($part->payout_id)->user_id === $viewer->id || app(MoneyMovementService::class)->canManage($viewer, $part);
+                $allowed = Payout::query()->findOrFail($part->payout_id)->user_id === $viewer->id || app(MoneyMovementService::class)->canManage($viewer, $part) || ($fragment->status === 'verified' && app(MoneyMovementService::class)->canShareVerified($viewer, $part));
 
                 return $allowed ? URL::temporarySignedRoute('assets.file', now()->addMinutes(5), ['asset' => $asset->id]) : null;
             }
@@ -80,7 +80,7 @@ class SensitiveAssetService
 
         if (! $allowed) {
             $allowed = IncomingReceipt::query()->where('proof_asset_id', $asset->id)->get()->contains(function (IncomingReceipt $receipt) use ($viewer): bool {
-                return $receipt->user_id === $viewer->id || app(IncomingReceiptService::class)->canReview($viewer, $receipt->community_id === null ? null : Community::query()->find($receipt->community_id), $receipt->purpose);
+                return $receipt->user_id === $viewer->id || app(IncomingReceiptService::class)->canReview($viewer, $receipt->community_id === null ? null : Community::query()->find($receipt->community_id), $receipt->reviewScope());
             });
         }
 
@@ -88,7 +88,7 @@ class SensitiveAssetService
             $allowed = PayoutFragment::query()->where('proof_asset_id', $asset->id)->get()->contains(function (PayoutFragment $fragment) use ($viewer): bool {
                 $part = PayoutPart::query()->findOrFail($fragment->payout_part_id);
 
-                return Payout::query()->findOrFail($part->payout_id)->user_id === $viewer->id || app(MoneyMovementService::class)->canManage($viewer, $part);
+                return Payout::query()->findOrFail($part->payout_id)->user_id === $viewer->id || app(MoneyMovementService::class)->canManage($viewer, $part) || ($fragment->status === 'verified' && app(MoneyMovementService::class)->canShareVerified($viewer, $part));
             });
         }
 

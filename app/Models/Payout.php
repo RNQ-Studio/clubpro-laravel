@@ -10,7 +10,7 @@ use Illuminate\Support\Carbon;
  * @property string $id
  * @property int $user_id
  * @property int $member_identity_id
- * @property int $community_id
+ * @property int|null $community_id
  * @property array<string,mixed> $bank_snapshot
  * @property string $member_name
  * @property int $amount

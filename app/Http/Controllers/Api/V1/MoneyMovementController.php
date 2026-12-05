@@ -15,6 +15,7 @@ use App\Models\PayoutPart;
 use App\Models\User;
 use App\Policies\MemberTransferPolicy;
 use App\Services\MoneyMovementService;
+use App\Services\TreasuryService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -89,13 +90,14 @@ class MoneyMovementController extends Controller
         $platform = $manage && $request->query('handler') === 'platform';
         if ($manage) {
             if ($platform) {
-                abort_unless($actor->hasRole('super-admin'), 403);
+                abort_unless($actor->hasRole('super-admin') || app(TreasuryService::class)->owner($actor), 403);
                 $partScope = PayoutPart::query()->whereNull('community_id');
             } else {
                 $request->validate(['community_id' => ['required', 'integer', 'min:1']]);
                 $probe = new PayoutPart(['community_id' => $request->integer('community_id')]);
                 $this->money->assertManage($actor, $probe);
-                $partScope = PayoutPart::query()->where('community_id', $request->integer('community_id'));
+                $clubId = $request->integer('community_id');
+                $partScope = PayoutPart::query()->where(fn ($q) => $q->where('community_id', $clubId)->orWhere(fn ($part) => $part->whereNull('community_id')->where('verified_amount', '>', 0)->whereIn('payout_id', Payout::query()->select('id')->where('community_id', $clubId))));
             }
             $partScope->when($request->filled('status'), fn ($q) => $q->where('status', $request->query('status')));
             $query->whereIn('id', $partScope->select('payout_id'));
@@ -165,7 +167,8 @@ class MoneyMovementController extends Controller
 
     public function platformReconciliation(Request $request): JsonResponse
     {
-        abort_unless($this->user($request)->hasRole('super-admin'), 403);
+        $actor = $this->user($request);
+        abort_unless($actor->hasRole('super-admin') || app(TreasuryService::class)->owner($actor), 403);
 
         return ApiResponse::success($this->money->reconciliation(null));
     }
@@ -180,7 +183,7 @@ class MoneyMovementController extends Controller
     private function input(MoneyMovementRequest $request): array
     {
         $data = $request->validated();
-        foreach (['amount', 'community_id', 'recipient_identity_id', 'recipient_community_id', 'bank_account_version', 'expected_version'] as $field) {
+        foreach (['bank_fee', 'amount', 'community_id', 'recipient_identity_id', 'recipient_community_id', 'bank_account_version', 'expected_version'] as $field) {
             if (isset($data[$field])) {
                 $data[$field] = (int) $data[$field];
             }
