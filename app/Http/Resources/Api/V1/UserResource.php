@@ -23,6 +23,7 @@ class UserResource extends JsonResource
         return [
             'id' => $this->id,
             'pin_enabled' => $this->pin_hash !== null,
+            'pin_initial_available' => $this->pin_hash === null && filled($this->google_id) && $this->email_verified_at !== null,
             'pin_google_reauthenticated' => app(PinReauthenticationService::class)->hasGoogle($this->resource, $request->bearerToken()),
             'name' => $this->name,
             'email' => $this->email,

@@ -3,6 +3,7 @@
 namespace App\Services\Auth;
 
 use App\Models\User;
+use App\Notifications\PinChangedNotification;
 use App\Notifications\PinRecoveryNotification;
 use App\Services\SensitiveMailGuard;
 use App\Services\UserActivityService;
@@ -29,12 +30,14 @@ class PinService
         $key = $this->limit($user === null ? $identifier : 'user:'.$user->getKey(), $ip);
         $dummyHash = Cache::rememberForever('pin:dummy:'.hash('sha256', serialize(config('hashing'))), fn (): string => Hash::make(Str::random(32)));
         $hash = $user->pin_hash ?? $dummyHash;
-        if (! Hash::check($pin, $hash) || $user === null || ! $user->is_active || $user->pin_hash === null) {
+        $normal = Hash::check($pin, $hash) && $user?->pin_hash !== null;
+        if ($user === null || ! $user->is_active || (! $normal && ! $this->reset($identifier, $pin, $pin))) {
             RateLimiter::hit($key, 900);
             throw new AuthenticationException('Identitas atau PIN tidak sesuai.');
         }
         RateLimiter::clear($key);
-        if (Hash::needsRehash($user->pin_hash)) {
+        $user->refresh();
+        if ($user->pin_hash !== null && Hash::needsRehash($user->pin_hash)) {
             $user->forceFill(['pin_hash' => Hash::make($pin)])->save();
         }
         $tokens = $this->auth->issueTokenForUser($user);
@@ -52,6 +55,7 @@ class PinService
             $verified = $locked->email_verified_at !== null || $locked->phone_verified_at !== null;
             $proofs = app(PinReauthenticationService::class);
             $valid = $locked->is_active && match ($method) {
+                'initial' => $locked->pin_hash === null && filled($locked->google_id) && $locked->email_verified_at !== null,
                 'pin' => $locked->pin_hash !== null && Hash::check($currentPin ?? '', $locked->pin_hash),
                 'password' => $verified && Hash::check($password ?? '', $locked->password),
                 'google' => $proofs->consumeGoogle($locked, $bearerToken),
@@ -63,7 +67,7 @@ class PinService
             $locked->forceFill(['pin_hash' => Hash::make($pin)])->save();
             DB::table('pin_recoveries')->where('user_id', $locked->getKey())->update(['used_at' => now()]);
             $proofs->forgetGoogle($locked, $bearerToken);
-            if ($method !== 'pin') {
+            if (! in_array($method, ['pin', 'initial'], true)) {
                 // The request user retains Passport's current token attachment.
                 $this->auth->logoutOtherDevices($user);
             }
@@ -77,6 +81,13 @@ class PinService
         }
         RateLimiter::clear($key);
         $user->refresh();
+        if ($user->email_verified_at !== null && app(SensitiveMailGuard::class)->isAvailable()) {
+            try {
+                $user->notify(new PinChangedNotification);
+            } catch (\Throwable) {
+                Log::warning('PIN change notification delivery failed.');
+            }
+        }
     }
 
     public function recover(string $identifier): void
@@ -106,6 +117,10 @@ class PinService
         }
 
         return DB::transaction(function () use ($user, $code, $pin): bool {
+            $user = User::query()->lockForUpdate()->findOrFail($user->id);
+            if (! $user->is_active || $user->email_verified_at === null) {
+                return false;
+            }
             $recovery = DB::table('pin_recoveries')->where('user_id', $user->getKey())->lockForUpdate()->first();
             if ($recovery === null || $recovery->used_at !== null || ! hash_equals($recovery->email_hash, hash('sha256', strtolower($user->email))) || $recovery->attempts >= 5 || now()->gte($recovery->expires_at)) {
                 return false;

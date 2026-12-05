@@ -30,7 +30,7 @@ class PinRequest extends FormRequest
             $rules['pin'][] = 'confirmed';
             $rules['current_pin'] = ['nullable', 'string', 'max:100'];
             $rules['current_password'] = ['nullable', 'string', 'max:255'];
-            $rules['verification_method'] = ['nullable', Rule::in(['pin', 'password', 'google'])];
+            $rules['verification_method'] = ['nullable', Rule::in(['pin', 'password', 'google', 'initial'])];
             $rules['use_recent_google_auth'] = ['sometimes', 'boolean'];
         }
 

@@ -43,7 +43,7 @@ class PinController extends Controller
     {
         $this->pins->recover((string) $request->string('identifier'));
 
-        return ApiResponse::success(null, 'Jika akun memenuhi syarat, kode pemulihan dikirim ke email terverifikasi.');
+        return ApiResponse::success(null, 'Jika akun memenuhi syarat, PIN baru dikirim ke email terverifikasi.');
     }
 
     public function reset(PinRequest $request): JsonResponse

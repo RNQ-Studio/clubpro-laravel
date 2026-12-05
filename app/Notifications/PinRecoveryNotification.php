@@ -18,7 +18,7 @@ class PinRecoveryNotification extends Notification
     public function toMail(object $notifiable): MailMessage
     {
         return (new MailMessage)->subject('Pemulihan PIN ClubPro')
-            ->line('Gunakan kode sekali pakai ini untuk menetapkan PIN akun Anda.')
-            ->line($this->code)->line('Berlaku 10 menit. Abaikan bila Anda tidak meminta pemulihan.');
+            ->line('Masuk ke CEO Pro dengan PIN baru berikut. Setelah dipakai untuk masuk, Anda dapat menggantinya dari menu Ubah PIN.')
+            ->line($this->code)->line('Aktifkan dengan masuk dalam 10 menit. Abaikan bila Anda tidak meminta pemulihan.');
     }
 }

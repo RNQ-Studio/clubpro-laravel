@@ -5,6 +5,7 @@ namespace Tests\Feature\Api;
 use App\Models\Community;
 use App\Models\CommunityMember;
 use App\Models\User;
+use App\Notifications\PinChangedNotification;
 use App\Notifications\PinRecoveryNotification;
 use App\Support\Enums\CommunityMemberRole;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -141,6 +142,19 @@ class PinAuthTest extends TestCase
         config(['mail.default' => 'failover', 'mail.mailers.failover.transport' => 'failover', 'mail.mailers.failover.mailers' => ['smtp', 'log']]);
         $this->postJson('/api/v1/auth/pin/recovery', ['identifier' => 'absent@anaklangit.manahpro.web.id'])->assertStatus(503);
         Notification::assertNothingSent();
+    }
+
+    public function test_emailed_pin_is_activated_by_login_then_changed_using_that_pin(): void
+    {
+        $user = $this->user();
+        $this->postJson('/api/v1/auth/pin/recovery', ['identifier' => $user->email])->assertOk();
+        $pin = Notification::sent($user, PinRecoveryNotification::class)->last()->code;
+        $this->assertTrue(Hash::check('731942', $user->fresh()->pin_hash));
+        $this->postJson('/api/v1/auth/pin/login', ['identifier' => $user->email, 'pin' => $pin])->assertOk();
+        $this->assertTrue(Hash::check($pin, $user->fresh()->pin_hash));
+        Passport::actingAs($user);
+        $this->putJson('/api/v1/auth/pin', ['pin' => '864209', 'pin_confirmation' => '864209', 'current_pin' => $pin])->assertOk();
+        Notification::assertSentTo($user, PinChangedNotification::class);
     }
 
     private function user(string $prefix = 'pin'): User
