@@ -269,11 +269,11 @@ class CommunityMemberService
         }
     }
 
-    /** Super admin setara creator: ia yang menengahi bila ada masalah di komunitas. */
     private function isCreator(User $actor, CommunityMember $member): bool
     {
-        return $actor->hasRole('super-admin')
-            || $member->community->membershipOf($actor)?->role === CommunityMemberRole::Creator;
+        $membership = $member->community->membershipOf($actor);
+
+        return $membership?->isActive() === true && $membership->role === CommunityMemberRole::Creator;
     }
 
     /** @param array<string, mixed> $changes */

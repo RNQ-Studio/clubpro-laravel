@@ -51,7 +51,7 @@ class CommunityPolicy
 
     public function configureTraining(User $user, Community $community): bool
     {
-        return $community->membershipOf($user)?->role->canManageMembers() === true;
+        return $this->manageMembers($user, $community);
     }
 
     public function recordMembers(User $user, Community $community): bool

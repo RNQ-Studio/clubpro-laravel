@@ -163,6 +163,18 @@ class MembershipBillingTest extends TestCase
         $this->getJson($this->url().'?scope=platform')->assertForbidden();
     }
 
+    public function test_admin_can_settle_community_subscription_from_their_own_wallet(): void
+    {
+        $admin = User::factory()->create();
+        CommunityMember::factory()->for($this->community)->for($admin)->admin()->create();
+        $this->fund($admin, 100000);
+        Passport::actingAs($admin);
+        $this->postJson($this->url('/renew'), ['scope' => 'platform'])->assertOk();
+        $body = ['scope' => 'platform', 'expected_amount' => 100000, 'idempotency_key' => (string) Str::uuid()];
+        $this->postJson($this->url('/pay'), $body)->assertOk()->assertJsonPath('data.entitlement.active', true);
+        $this->assertSame(0, app(LedgerService::class)->wallet($admin)['available']);
+    }
+
     public function test_role_and_tariff_changes_only_affect_next_period_without_forgiving_arrears(): void
     {
         $billing = app(BillingService::class);

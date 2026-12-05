@@ -322,7 +322,7 @@ class BillingService
     public function subjectFor(User $viewer, Community $community, string $scope, ?int $targetMemberId = null): BillingSubject
     {
         if ($scope === 'platform') {
-            abort_unless($community->user_id === $viewer->id || $viewer->hasRole('super-admin'), 403);
+            abort_unless($viewer->can('manageDues', $community), 403);
 
             return $this->platformSubject($community);
         }
@@ -551,12 +551,9 @@ class BillingService
                 $members[] = ['id' => $member->id, 'name' => $member->identity !== null ? $member->identity->name : ($member->user !== null ? $member->user->name : 'Anggota'), 'role' => $member->role->value, 'entitlement' => $state, 'review_due' => $this->reviewDue($subject->refresh())];
             }
         }
-        $platform = null;
-        if ($actor->hasRole('super-admin') || $community->user_id === $actor->id) {
-            $platformSubject = $this->platformSubject($community);
-            $entitlement = $this->entitlement($platformSubject);
-            $platform = ['id' => $community->id, 'name' => $community->name, 'entitlement' => $entitlement, 'review_due' => $actor->hasRole('super-admin') && $this->reviewDue($platformSubject->refresh()), 'can_decide' => $actor->hasRole('super-admin')];
-        }
+        $platformSubject = $this->platformSubject($community);
+        $entitlement = $this->entitlement($platformSubject);
+        $platform = ['id' => $community->id, 'name' => $community->name, 'entitlement' => $entitlement, 'review_due' => $actor->hasRole('super-admin') && $this->reviewDue($platformSubject->refresh()), 'can_decide' => $actor->hasRole('super-admin')];
 
         return ['members' => $members, 'community' => $platform];
     }
@@ -630,8 +627,10 @@ class BillingService
             $users = $subject->kind === 'platform'
                 ? User::query()->role('super-admin')->pluck('id')->all()
                 : $community->members()->where('status', CommunityMemberStatus::Active)->whereIn('role', ['creator', 'admin'])->whereNotNull('user_id')->pluck('user_id')->all();
+        } elseif ($subject->kind === 'platform') {
+            $users = $community->members()->where('status', CommunityMemberStatus::Active)->whereIn('role', ['creator', 'admin'])->whereNotNull('user_id')->pluck('user_id')->all();
         } else {
-            $userId = $subject->member_id === null ? $community->user_id : CommunityMember::query()->findOrFail($subject->member_id)->user_id;
+            $userId = CommunityMember::query()->findOrFail($subject->member_id)->user_id;
             $users = $userId === null ? [] : [$userId];
         }
         $count = 0;

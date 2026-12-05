@@ -487,7 +487,7 @@ class CommunityMemberTest extends TestCase
             ->assertJsonMissingPath('data.pending_members_count');
     }
 
-    public function test_super_admin_setara_creator_untuk_menengahi(): void
+    public function test_super_admin_dapat_meninjau_tetapi_hanya_pendiri_menentukan_admin_komunitas(): void
     {
         $admin = $this->member(admin: true);
         $superAdmin = User::factory()->create();
@@ -495,7 +495,7 @@ class CommunityMemberTest extends TestCase
         Passport::actingAs($superAdmin);
 
         $this->getJson($this->url('members'))->assertOk();
-        $this->putJson($this->url("members/{$admin->id}/role"), ['role' => 'member'])->assertOk();
+        $this->putJson($this->url("members/{$admin->id}/role"), ['role' => 'member'])->assertUnprocessable();
     }
 
     private function url(string $path): string

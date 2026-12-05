@@ -5,6 +5,7 @@ namespace App\Http\Resources\Api\V1;
 use App\Models\Asset;
 use App\Models\Community;
 use App\Models\User;
+use App\Policies\CommunityPolicy;
 use Illuminate\Http\Request;
 
 /**
@@ -26,7 +27,7 @@ class CommunityDetailResource extends CommunityResource
             'can_manage' => $canManage,
             'can_manage_members' => $viewer?->can('manageMembers', $this->resource) ?? false,
             'can_record_members' => $viewer?->can('recordMembers', $this->resource) ?? false,
-            'can_assign_admin' => $viewer?->can('assignAdmin', $this->resource) ?? false,
+            'can_assign_admin' => $viewer !== null && app(CommunityPolicy::class)->assignAdmin($viewer, $this->resource),
             'can_manage_dues' => $viewer?->can('manageDues', $this->resource) ?? false,
             'can_configure_dues' => $viewer?->can('configureDues', $this->resource) ?? false,
             'upcoming_activities_count' => $this->whenCounted('upcoming_activities'),

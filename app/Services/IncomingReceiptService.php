@@ -264,7 +264,7 @@ class IncomingReceiptService
             return app(BillingService::class)->subjectFor($payer, $community, 'member', (int) $data['target_member_id'])->member_identity_id;
         }
         if ($purpose === 'platform') {
-            abort_unless($community !== null && $community->user_id === $beneficiaryId, 403, 'Langganan hanya untuk pemilik komunitas.');
+            abort_unless($community !== null && $payer->can('manageDues', $community), 403, 'Pendiri atau admin dapat membayar langganan komunitas.');
         } else {
             abort_unless($community !== null && CommunityMember::query()->where('community_id', $community->id)->where('user_id', $beneficiaryId)->whereIn('status', ['active', 'pending'])->exists(), 403, 'Keanggotaan komunitas tidak ditemukan.');
         }
