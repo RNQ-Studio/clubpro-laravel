@@ -77,7 +77,7 @@ class TrainingIntegrityTest extends TestCase
         Storage::disk('local')->put($asset->path, random_bytes(32));
         $receipts = app(IncomingReceiptService::class);
         $receipt = $receipts->submit($this->athlete, $this->community, ['purpose' => 'topup', 'claimed_amount' => 300000, 'proof_asset_id' => $asset->id, 'bank_reference' => 'integrity-fixture', 'idempotency_key' => (string) Str::uuid()]);
-        $receipts->verify($this->founder, $receipt, 300000, 'INTEGRITY-'.Str::uuid(), (string) Str::uuid());
+        $receipts->verify($this->centralReviewer(), $receipt, 300000, 'INTEGRITY-'.Str::uuid(), (string) Str::uuid());
     }
 
     public function test_failure_during_lot_distribution_rolls_back_every_prior_write_and_retry_can_finish_once(): void

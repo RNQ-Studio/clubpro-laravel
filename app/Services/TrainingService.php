@@ -54,11 +54,11 @@ class TrainingService
         return Community::query()->lockForUpdate()->findOrFail($community->id);
     }
 
-    private function founder(User $actor, Community $community): CommunityMember
+    private function manager(User $actor, Community $community): CommunityMember
     {
         Gate::forUser($actor)->authorize('configureTraining', $community);
         $member = $this->member($actor, $community);
-        abort_unless($member->role === CommunityMemberRole::Creator, 403, 'Hanya pendiri dapat mengubah pengaturan latihan.');
+        abort_unless($member->role->canManageMembers(), 403, 'Hanya pendiri atau admin dapat mengubah pengaturan latihan.');
         $this->requireActive($member, $community);
 
         return $member;
@@ -80,7 +80,7 @@ class TrainingService
     {
         return DB::transaction(function () use ($actor, $community, $data): array {
             $community = $this->lockCommunity($community);
-            $this->founder($actor, $community);
+            $this->manager($actor, $community);
             $catalog = $this->catalog($community);
             abort_unless($catalog->version === (int) $data['expected_version'], 409, 'Harga sudah berubah. Muat ulang sebelum menyimpan.');
             foreach ($data['packages'] as $package) {
@@ -112,7 +112,7 @@ class TrainingService
     {
         return DB::transaction(function () use ($actor, $community, $data, $location): array {
             $community = $this->lockCommunity($community);
-            $this->founder($actor, $community);
+            $this->manager($actor, $community);
             if ($location !== null) {
                 $location = TrainingLocation::query()->where('community_id', $community->id)->lockForUpdate()->findOrFail($location->id);
                 abort_unless($location->version === (int) $data['expected_version'], 409, 'Lokasi sudah berubah. Muat ulang.');
@@ -251,7 +251,7 @@ class TrainingService
             abort_unless($session->community_id === $community->id, 404);
             $staff = $this->member($actor, $community);
             $location = TrainingLocation::query()->where('community_id', $community->id)->findOrFail($session->location_id);
-            abort_unless($this->mayConfirm($staff, $location), 403, 'Anda bukan petugas lokasi ini.');
+            abort_unless($this->mayConfirm($staff, $location) || $staff->id === (int) $data['member_id'], 403, 'Konfirmasi anggota lain memerlukan petugas lokasi.');
             $member = CommunityMember::query()->where('community_id', $community->id)->whereNull('merged_into_member_id')->findOrFail($data['member_id']);
             $attendance = TrainingAttendance::query()->where('session_id', $session->id)->where('member_identity_id', $member->member_identity_id)->lockForUpdate()->first();
             if ($attendance !== null && $attendance->status !== 'pending') {
@@ -301,7 +301,7 @@ class TrainingService
     {
         return DB::transaction(function () use ($actor, $community, $attendance, $data): TrainingAttendance {
             $community = $this->lockCommunity($community);
-            $this->founder($actor, $community);
+            $this->manager($actor, $community);
             $attendance = TrainingAttendance::query()->where('community_id', $community->id)->lockForUpdate()->findOrFail($attendance->id);
             if ($attendance->status === 'corrected') {
                 abort_unless($attendance->corrected_by === $actor->id && $attendance->correction_key === $data['idempotency_key'] && $attendance->correction_reason === $data['reason'], 409, 'Absensi telah dikoreksi.');
@@ -377,7 +377,7 @@ class TrainingService
             $member = $this->member($actor, $community);
             $locations = TrainingLocation::query()->where('community_id', $community->id)->orderBy('id')->get();
             $staffLocations = $locations->filter(fn (TrainingLocation $location): bool => $this->mayConfirm($member, $location))->pluck('id')->all();
-            $canConfigure = $member->isActive() && $member->role === CommunityMemberRole::Creator;
+            $canConfigure = $member->isActive() && $member->role->canManageMembers();
             $attendance = TrainingAttendance::query()->where('community_id', $community->id)->where(function ($query) use ($member, $staffLocations): void {
                 $query->where('member_identity_id', $member->member_identity_id)->orWhereIn('session_id', TrainingSession::query()->select('id')->whereIn('location_id', $staffLocations));
             })->orderByDesc('created_at')->get();

@@ -66,7 +66,7 @@ class TrainingConcurrencyTest extends TestCase
         $proof = Asset::factory()->create(['user_id' => $this->athlete->id, 'storage_type' => StorageType::Private]);
         Storage::disk('local')->put($proof->path, 'training-concurrency-fixture:'.Str::uuid());
         $receipt = app(IncomingReceiptService::class)->submit($this->athlete, $this->community, ['claimed_amount' => 500000, 'proof_asset_id' => $proof->id, 'bank_reference' => 'TRAINING-CLAIM', 'idempotency_key' => (string) Str::uuid()]);
-        app(IncomingReceiptService::class)->verify($this->founder, $receipt, 500000, 'TRAINING-RACE-FUND', (string) Str::uuid());
+        app(IncomingReceiptService::class)->verify($this->centralReviewer(), $receipt, 500000, 'TRAINING-RACE-FUND', (string) Str::uuid());
     }
 
     /** @return list<array{sessions:int,price:int}> */

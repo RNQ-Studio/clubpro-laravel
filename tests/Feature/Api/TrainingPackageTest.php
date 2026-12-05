@@ -117,7 +117,7 @@ class TrainingPackageTest extends TestCase
         $this->assertSame($one, $a->purchase_id);
         $this->assertSame(7, $later->refresh()->remaining_sessions);
         $this->training->saveCatalog($this->founder, $this->community, [...$this->catalog(), 'expected_version' => 1]);
-        $this->postJson($this->url('/purchases'), $this->buyBody())->assertConflict();
+        $this->postJson($this->url('/purchases'), [...$this->buyBody(), 'catalog_version' => 1])->assertConflict();
         $poor = User::factory()->create();
         CommunityMember::factory()->create(['community_id' => $this->community->id, 'user_id' => $poor->id]);
         Passport::actingAs($poor);
@@ -138,13 +138,29 @@ class TrainingPackageTest extends TestCase
         $this->postJson($this->url('/sessions/'.$session->id.'/check-in'), $key)->assertOk()->assertJsonPath('data.id', $id);
         $this->postJson($this->url('/sessions/'.$this->newSession()->id.'/check-in'), $key)->assertConflict();
         $body = ['member_id' => $this->member->id, 'idempotency_key' => 'confirm-one'];
-        $this->postJson($this->url('/sessions/'.$session->id.'/confirm'), $body)->assertForbidden();
+        $this->postJson($this->url('/sessions/'.$session->id.'/confirm'), [...$body, 'member_id' => $this->trainer->id])->assertForbidden();
         Passport::actingAs($this->coach);
         $this->postJson($this->url('/sessions/'.$session->id.'/confirm'), $body)->assertOk()->assertJsonPath('data.status', 'confirmed')->assertJsonPath('data.confirmed_by', $this->coach->name);
         $this->postJson($this->url('/sessions/'.$session->id.'/confirm'), $body)->assertOk();
         $this->postJson($this->url('/sessions/'.$session->id.'/confirm'), [...$body, 'idempotency_key' => 'another'])->assertConflict();
         $this->assertSame(6, $purchase->refresh()->remaining_sessions);
         $this->assertSame(2, TrainingFinalEvent::query()->count());
+    }
+
+    public function test_athlete_confirms_own_session_and_allocates_once(): void
+    {
+        $purchase = $this->buy();
+        $session = $this->newSession();
+        Passport::actingAs($this->athlete);
+        $this->postJson($this->url('/sessions/'.$session->id.'/check-in'), ['idempotency_key' => 'athlete-arrived'])->assertOk();
+        $body = ['member_id' => $this->member->id, 'idempotency_key' => 'athlete-confirm'];
+        $path = $this->url('/sessions/'.$session->id.'/confirm');
+        $this->postJson($path, $body)->assertOk()->assertJsonPath('data.confirmed_by', $this->athlete->name);
+        $this->postJson($path, $body)->assertOk();
+        $this->postJson($path, [...$body, 'member_id' => $this->trainer->id])->assertForbidden();
+        $this->assertSame(6, $purchase->refresh()->remaining_sessions);
+        $this->assertSame(6000, $this->ledger->wallet($this->coach)['available']);
+        $this->assertTrue($this->ledger->reconcile()['balanced']);
     }
 
     public function test_two_locations_and_changed_settings_only_affect_next_confirmation_not_history(): void
@@ -169,9 +185,9 @@ class TrainingPackageTest extends TestCase
         $admin = User::factory()->create();
         CommunityMember::factory()->create(['community_id' => $this->community->id, 'user_id' => $admin->id, 'role' => 'admin']);
         Passport::actingAs($admin);
-        $this->putJson($this->url('/catalog'), [...$this->catalog(), 'expected_version' => 1])->assertForbidden();
+        $this->putJson($this->url('/catalog'), [...$this->catalog(), 'expected_version' => 1])->assertOk();
         Passport::actingAs($this->founder);
-        $this->putJson($this->url('/catalog'), [...$this->catalog(), 'expected_version' => 1, 'packages' => [['sessions' => 7, 'price' => 100003], ['sessions' => 14, 'price' => 200006], ['sessions' => 21, 'price' => 240001]]])->assertUnprocessable();
+        $this->putJson($this->url('/catalog'), [...$this->catalog(), 'expected_version' => 2, 'packages' => [['sessions' => 7, 'price' => 100003], ['sessions' => 14, 'price' => 200006], ['sessions' => 21, 'price' => 240001]]])->assertUnprocessable();
         $this->postJson($this->url('/locations'), [...$this->locationBody(), 'splits' => [['member_id' => $this->trainer->id, 'amount' => -1]]])->assertUnprocessable();
         $this->postJson($this->url('/locations'), [...$this->locationBody(), 'splits' => [['member_id' => $this->trainer->id, 'amount' => 11429]]])->assertUnprocessable();
         $outsider = Community::factory()->approved()->create();
@@ -414,7 +430,7 @@ class TrainingPackageTest extends TestCase
     /** @return array<string,mixed> */
     private function buyBody(int $sessions = 7, int $price = 100003): array
     {
-        return ['sessions' => $sessions, 'expected_price' => $price, 'catalog_version' => 1, 'idempotency_key' => (string) Str::uuid()];
+        return ['sessions' => $sessions, 'expected_price' => $price, 'catalog_version' => $this->training->catalog($this->community)->version, 'idempotency_key' => (string) Str::uuid()];
     }
 
     private function buy(int $sessions = 7, int $price = 100003): TrainingPurchase
@@ -440,6 +456,6 @@ class TrainingPackageTest extends TestCase
         Storage::disk('local')->put($asset->path, random_bytes(32));
         $receipts = app(IncomingReceiptService::class);
         $receipt = $receipts->submit($user, $this->community, ['purpose' => 'topup', 'claimed_amount' => $amount, 'proof_asset_id' => $asset->id, 'bank_reference' => 'training-fixture', 'idempotency_key' => (string) Str::uuid()]);
-        $receipts->verify($this->founder, $receipt, $amount, 'training-fund-'.Str::uuid(), (string) Str::uuid());
+        $receipts->verify($this->centralReviewer(), $receipt, $amount, 'training-fund-'.Str::uuid(), (string) Str::uuid());
     }
 }
