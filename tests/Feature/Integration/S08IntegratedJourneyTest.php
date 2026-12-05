@@ -104,7 +104,9 @@ class S08IntegratedJourneyTest extends TestCase
         $proof = $this->postJson('/api/v1/assets/upload', ['type' => 'topup-proof', 'file' => UploadedFile::fake()->image('organization-topup.png', 32, 30)])->assertCreated()->json('data.id');
         $receipt = $this->postJson($base.'/topups', ['claimed_amount' => 100000, 'proof_asset_id' => $proof, 'bank_reference' => 'S08-ORG-INCOMING', 'idempotency_key' => (string) Str::uuid()])->assertCreated()->json('data.id');
         $this->assertWallet(0, 0, 0);
+        Passport::actingAs($this->centralReviewer());
         $this->postJson($base.'/topups/'.$receipt.'/verify', ['verified_amount' => 100000, 'bank_reference' => 'S08-ORG-VERIFIED', 'idempotency_key' => (string) Str::uuid()])->assertOk();
+        Passport::actingAs($this->sender);
         $this->assertWallet(100000, 0, 0);
         $this->travelTo(Carbon::parse('2026-12-02 23:59:59', 'Asia/Jakarta'));
         $this->getJson($base.'/billing?scope=platform')->assertOk()->assertJsonPath('data.entitlement.active', true);
@@ -142,12 +144,13 @@ class S08IntegratedJourneyTest extends TestCase
         $this->assertWallet(0, 0, 0);
         $this->postJson($base.'/topups/'.$receipt.'/verify', ['verified_amount' => 1000000, 'bank_reference' => 'S08-INCOMING', 'idempotency_key' => (string) Str::uuid()])->assertForbidden();
 
-        Passport::actingAs($this->admin);
+        $centralReviewer = $this->centralReviewer();
+        Passport::actingAs($centralReviewer);
         $verified = ['verified_amount' => 1000000, 'bank_reference' => 'S08-BANK-VERIFIED', 'idempotency_key' => (string) Str::uuid()];
         $this->postJson($base.'/topups/'.$receipt.'/verify', $verified)->assertOk()->assertJsonPath('data.status', 'verified');
         $this->postJson($base.'/topups/'.$receipt.'/verify', $verified)->assertOk();
         $this->assertWallet(1000000, 0, 0);
-        $this->assertDatabaseHas('incoming_receipts', ['id' => $receipt, 'reviewed_by' => $this->admin->id, 'verified_amount' => 1000000]);
+        $this->assertDatabaseHas('incoming_receipts', ['id' => $receipt, 'reviewed_by' => $centralReviewer->id, 'verified_amount' => 1000000]);
 
         // The owner pays the separate platform obligation before the shared trial expires.
         $this->fund($this->founder, $this->community, $this->founder, 100000);
@@ -158,7 +161,7 @@ class S08IntegratedJourneyTest extends TestCase
         $this->travelTo(Carbon::parse('2026-12-03 00:00:00', 'Asia/Jakarta'));
         Passport::actingAs($this->sender);
         $billing = $this->getJson($base.'/billing')->assertOk()->assertJsonPath('data.entitlement.state', 'expired')->assertJsonPath('data.entitlement.arrears_amount', 60000)->json('data');
-        $this->getJson($base.'/training')->assertOk()->assertJsonPath('data.active', false);
+        $this->getJson($base.'/training')->assertStatus(402);
         $this->postJson($base.'/training/purchases', ['sessions' => 7, 'expected_price' => 100003, 'catalog_version' => 1, 'idempotency_key' => (string) Str::uuid()])->assertStatus(402);
         $pay = ['scope' => 'member', 'invoice_ids' => array_column($billing['invoices'], 'id'), 'expected_amount' => 60000, 'idempotency_key' => (string) Str::uuid()];
         $this->postJson($base.'/billing/pay', $pay)->assertOk()->assertJsonPath('data.entitlement.active', true)->assertJsonPath('data.entitlement.arrears_amount', 0);
@@ -227,7 +230,7 @@ class S08IntegratedJourneyTest extends TestCase
         Passport::actingAs($this->recipient);
         $this->getJson('/api/v1/payouts/'.$payoutId)->assertForbidden();
         $this->getJson($base.'/topups/'.$receipt)->assertForbidden();
-        Passport::actingAs($this->admin);
+        Passport::actingAs($centralReviewer);
         $this->postJson('/api/v1/payout-parts/'.$part->id.'/process', ['expected_version' => $part->version, 'note' => 'Proses sintetis integrasi', 'idempotency_key' => (string) Str::uuid()])->assertOk();
         foreach ([20000, 50000] as $index => $amount) {
             $proof = $this->postJson('/api/v1/assets/upload', ['type' => 'payout-proof', 'file' => UploadedFile::fake()->image('outgoing-'.$index.'.png', 25 + $index, 24)])->assertCreated()->json('data.id');
@@ -239,17 +242,23 @@ class S08IntegratedJourneyTest extends TestCase
             $this->postJson($url, $verify)->assertOk();
             $this->assertWallet(659997, 71431, $index === 0 ? 50000 : 0);
         }
-        $this->getJson($base.'/payout-reconciliation')->assertOk()->assertJsonPath('data.balanced', true)->assertJsonPath('data.verified_amount', 70000);
+        Passport::actingAs($this->founder);
+        $detail = $this->getJson('/api/v1/payouts/'.$part->payout_id)->assertOk();
+        $detail->assertJsonPath('data.parts.0.can_share_verified', true)->assertJsonPath('data.parts.0.can_manage', false)->assertJsonMissingPath('data.destination.account_number')->assertJsonCount(2, 'data.parts.0.fragments');
+        Passport::actingAs($centralReviewer);
+        $this->getJson('/api/v1/payout-reconciliation')->assertOk()->assertJsonPath('data.balanced', true)->assertJsonPath('data.verified_amount', 70000);
         $this->assertSame(3, (int) AchievementEntry::query()->sum('points'));
         $this->assertSame(100000, $this->ledger->platformAccount()->balance);
         $this->assertNotNull(IncomingReceipt::query()->findOrFail($receipt)->reviewed_at);
 
+        Passport::actingAs($this->admin);
         // Both manual achievement sources join final training sources, with a prospective central rule.
         $activity = ['member_id' => $memberId, 'type' => 'participation', 'title' => 'Kegiatan Integrasi', 'reference' => 'S08-PARTICIPATION', 'occurred_at' => now('Asia/Jakarta')->toDateString(), 'idempotency_key' => (string) Str::uuid()];
         $this->postJson($base.'/achievements', $activity)->assertCreated();
         $this->postJson($base.'/achievements', $activity)->assertCreated();
         $central = User::factory()->create();
         $central->assignRole('super-admin');
+        config(['finance.owner_user_id' => $central->id]);
         Passport::actingAs($central);
         $this->travel(1)->seconds();
         $this->putJson('/api/v1/admin/achievement-rules', ['expected_version' => 1, 'points' => ['training_purchase' => 2, 'training_attendance' => 3, 'participation' => 4, 'champion' => 5], 'age_boundaries' => [12, 16, 19, 36, 51], 'reason' => 'Aturan prospektif integrasi'])->assertOk()->assertJsonPath('data.version', 2);
